@@ -564,12 +564,15 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 |---|---|
 | `reel desktop sync` | Brings the desktop integration in line with what mise has installed. Safe to run any number of times. The hooks call it. |
 | `reel setup` | Adds `aqua.registries` + hooks to the global mise config (`toml_edit`). Does nothing if they're already there. |
-| `reel doctor` | Checks: registry configured, hooks present, config trusted (`mise trust --show`), `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
+| `reel doctor` | Checks: registry configured, hooks present, mise really uses that config (`mise settings get aqua.registries`; `mise trust --show` leaves out the global config, which is always trusted), `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
 | `reel list` | Lists the desktop entries and apps reel manages, and which tool each belongs to. |
 
 ### 8.2 `reel desktop sync` algorithm
 1. `mise ls --global --installed --json`: for every tool, get the tool name, the active version and the install
-   path. With short names the tool name is `aqua:disktree`, not `aqua:tobi/disktree`.
+   path. With short names the tool name is `aqua:disktree`, not `aqua:tobi/disktree`. mise runs in the home directory,
+   so a project config has no say. In a `postinstall` hook, reel adds the tools in `MISE_INSTALLED_TOOLS`: `mise use -g`
+   runs the hook *before* it writes the config, so `mise ls --global` doesn't list a new app yet, or still shows the old
+   version (tested with mise 2026.12.16).
 2. Resolve each `aqua:` tool to its package. reel fetches the registry's root `registry.yaml` (cached with an ETag,
    like the sidecars) and builds a map from alias, and from `owner/repo`, to the package. A name the registry
    doesn't list is ignored: it isn't a reel app. If the same package is installed under both its short and its long
@@ -596,10 +599,13 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
        scans take the place of notarization.
 5. Compare with `~/.local/state/reel/owned.json` (each record: path, sha256 or bundle hash, tool, version, and for an `.app`
    its bundle ID, `CFBundleIdentifier`):
-   - Place missing or outdated files. **Never overwrite a path that isn't in `owned.json`**: print a warning and
+   - Place missing or outdated files. A file that was changed by hand is overwritten while its app is installed. **Never overwrite a path that isn't in `owned.json`**: print a warning and
      skip it.
    - Remove owned files whose tool is no longer installed, or that the current version no longer needs. If the
-     file was changed by hand (hash mismatch), keep it and warn.
+     file was changed by hand (hash mismatch), keep it and its record, and warn. A reinstall takes it over again.
+   - If the tool is installed but its registry entry or sidecar can't be read, is invalid or is gone, keep its files and
+     warn. Being offline never removes a launcher.
+   - If two packages want the same path, the current owner keeps it, otherwise the first by package name. Warn.
    - An owned `.app` whose hash doesn't match may have updated itself (§9), so for bundles the bundle ID decides, not the
      hash:
      - **Same bundle ID, tool removed:** remove it. It's still the app reel placed, and a bundle holds no user data.
@@ -608,15 +614,19 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
        Otherwise replace it with mise's copy.
      - **Another bundle ID, or none that can be read:** it's not our app any more. Keep it and warn.
 6. Write `owned.json` atomically (temp file + rename) under a lock file, because mise may run hooks for several
-   tools at once.
+   tools at once. The lock covers the whole sync, including step 1, so the last hook sees the final state. New files are
+   recorded before they are placed, so reel still knows them after a crash.
 
-The sync is a full reconciliation and doesn't depend on `MISE_INSTALLED_TOOLS`, so a missed hook is fixed on the
-next run or by running `reel desktop sync` by hand.
+The sync is a full reconciliation, so a missed hook is fixed on the next run or by running `reel desktop sync` by hand.
+`MISE_INSTALLED_TOOLS` only adds to the inventory. It doesn't say whether a tool was installed globally, so an app that
+only a project uses gets a launcher too, until the next sync.
 
 ### 8.3 Implementation
 - Rust 2024, single binary. Crates: `clap`, `serde`, `serde_json`, `toml`, `toml_edit`, `reqwest` (rustls, blocking),
-  `sha2`, `directories`, `anyhow`, `fs4` (lock), `plist` (macOS, reading `CFBundleName`).
-- No network access except fetching sidecars. No script execution. Paths are canonicalized and confined.
+  `sha2`, `anyhow`, `fs4` (lock), `tempfile`, `semver`, `serde-saphyr` (YAML), `plist` (macOS, reading `CFBundleName`).
+- `~/.cache`, `~/.local/state` and `~/.config` are used on macOS too (or the XDG variables), so not the `directories` crate.
+- `REEL_REGISTRY` (a URL or a local path) replaces the registry, for tests.
+- No network access except fetching `registry.yaml`, the sidecars and the files they name. No script execution. Paths are canonicalized and confined.
 - Released by this repo's GitHub Actions for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, with `SHA256SUMS` and build provenance attestations, and listed in reel-registry as
   `pkgs/uxsoft/reel/registry.yaml` with `github_artifact_attestations.signer_workflow` set. Its versions go through
   the same scan gate as every other app.
@@ -654,8 +664,8 @@ Not covered:
 - **`latest` lags** behind upstream by the length of the scan pipeline (target under an hour).
 - **mise doesn't verify the attestations of gap builds.** It ignores `github_artifact_attestations.repository` (§6), so on the
   client only the checksum protects them. Fixing that needs a change in mise.
-- **Hooks during `mise prune`**: global `postuninstall` should fire on prune. The end-to-end tests must confirm this.
-  If it doesn't, the fallback is to document `mise prune && reel desktop sync`, or to add a `reel prune` alias.
+- **Hooks during `mise prune`**: the global `postuninstall` hook fires on prune (tested on Linux with mise 2026.12.16). The
+  end-to-end tests should keep checking this.
 - **`.dmg` extraction**: aqua uses `hdiutil`, which macOS 27 deprecates (aqua issue #5384, PR #5385 switches to
   `diskutil`). We track it.
 - **Registry visibility**: mise searches `aqua.registries` before its bundled registry, so a reel recipe overrides
