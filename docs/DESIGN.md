@@ -507,6 +507,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 - **Blocked versions.** The PR gets the label `blocked` and a comment. Their record isn't committed, because the watcher
   leaves branches with other commits alone and would no longer rescan the version after a tag move. It is kept for 90 days
   as the run's `scan-record` artifact.
+- **No free runner.** GitHub cancels a job that gets no runner for about 15 minutes, which happens with macOS. If that is the
+  only blocker, `approve.yml` repeats the failed jobs, up to 3 times, before it blocks the PR.
 - **Accepting a detection.** If 1-2 VirusTotal engines are the only blocker, the PR also gets `needs-maintainer`. A
   maintainer can start `approve.yml` with `accept_virustotal` and a reason, which go into the record. Nothing else can be
   accepted.
