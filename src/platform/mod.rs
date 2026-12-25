@@ -1,8 +1,11 @@
 //! What differs between Linux and macOS. The engine does the rest.
 
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use crate::{
     doctor::Check,
@@ -35,6 +38,9 @@ pub enum Content {
         /// Computed like [`BundleInfo::hash`].
         hash: String,
         bundle_id: Option<String>,
+        /// The source's own [`BundleInfo::version`]. Upstreams don't always keep it in step with
+        /// their release tags.
+        version: Option<String>,
     },
 }
 
@@ -50,11 +56,19 @@ impl Artifact {
     }
 
     pub fn entry(&self) -> Entry {
-        let (kind, hash, bundle_id) = match &self.content {
-            Content::File(bytes) => (Kind::File, fsutil::sha256(bytes), None),
+        let (kind, hash, bundle_id, bundle_version) = match &self.content {
+            Content::File(bytes) => (Kind::File, fsutil::sha256(bytes), None, None),
             Content::Bundle {
-                hash, bundle_id, ..
-            } => (Kind::Bundle, hash.clone(), bundle_id.clone()),
+                hash,
+                bundle_id,
+                version,
+                ..
+            } => (
+                Kind::Bundle,
+                hash.clone(),
+                bundle_id.clone(),
+                version.clone(),
+            ),
         };
         Entry {
             path: self.path.clone(),
@@ -64,6 +78,8 @@ impl Artifact {
             tool: self.tool.clone(),
             version: self.version.clone(),
             bundle_id,
+            bundle_version,
+            pending: None,
         }
     }
 }
@@ -95,8 +111,11 @@ pub trait Platform {
     /// Reads the `.app` folder at `path`.
     fn inspect_bundle(&self, path: &Path) -> Result<BundleInfo>;
 
-    /// Copies a bundle to `path`, and replaces the bundle that may already be there.
-    fn place_bundle(&self, source: &Path, path: &Path) -> Result<()>;
+    /// Copies a bundle to `path`. With `replace: false`, a path that exists by then is an error.
+    ///
+    /// All or nothing: a failure must leave `path` as it was, and never half a bundle, because
+    /// reel wouldn't recognise that as its own. [`replace_folder`] takes care of this.
+    fn place_bundle(&self, source: &Path, path: &Path, replace: bool) -> Result<()>;
 
     fn remove_bundle(&self, path: &Path) -> Result<()>;
 
@@ -107,7 +126,76 @@ pub trait Platform {
     fn doctor(&self) -> Vec<Check>;
 }
 
+/// Fills a temporary folder next to `path` with `copy`, then renames it to `path`. If anything
+/// fails, the temporary folder is removed and `path` stays as it was.
+pub fn replace_folder(
+    path: &Path,
+    replace: bool,
+    copy: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let parent = path.parent().context("path has no parent folder")?;
+    fs::create_dir_all(parent)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".reel-")
+        .tempdir_in(parent)?;
+    let (new, old) = (temp.path().join("new"), temp.path().join("old"));
+    copy(&new)?;
+    let exists = path.symlink_metadata().is_ok();
+    anyhow::ensure!(replace || !exists, "{} already exists", path.display());
+    if exists {
+        fs::rename(path, &old)?;
+    }
+    if let Err(error) = fs::rename(&new, path) {
+        if exists && fs::rename(&old, path).is_err() {
+            // Deleting the temporary folder would delete the only copy.
+            let kept = temp.keep().join("old");
+            return Err(error).context(format!("the previous app is now in {}", kept.display()));
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 /// The backend for this computer. The Linux and macOS ones plug in here.
 pub fn current(_paths: &Paths) -> Box<dyn Platform> {
     Box::new(stub::Stub)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_copy_leaves_no_trace() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("X.app");
+        let fill = |text: &'static str| {
+            move |dir: &Path| {
+                fs::create_dir(dir)?;
+                Ok(fs::write(dir.join("file"), text)?)
+            }
+        };
+        let half = |dir: &Path| {
+            fill("half")(dir)?;
+            anyhow::bail!("disk full")
+        };
+        let names = || {
+            fs::read_dir(temp.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<Vec<_>>()
+        };
+        let text = || fs::read_to_string(path.join("file")).unwrap();
+
+        assert!(replace_folder(&path, false, half).is_err());
+        assert!(names().is_empty());
+
+        replace_folder(&path, false, fill("one")).unwrap();
+        assert!(replace_folder(&path, true, half).is_err());
+        assert!(replace_folder(&path, false, fill("two")).is_err());
+        assert_eq!((names().len(), text().as_str()), (1, "one"));
+
+        replace_folder(&path, true, fill("two")).unwrap();
+        assert_eq!((names().len(), text().as_str()), (1, "two"));
+    }
 }

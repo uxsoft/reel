@@ -12,7 +12,6 @@ use crate::{
     registry::{Index, Registry, Source},
     setup::{HOOKS, Present, is_reel_registry},
     state::{Entry, Store},
-    version,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,11 +185,13 @@ fn entry_checks(
                 "{path} is missing. Run `reel desktop sync`"
             ))),
             Ok(OnDisk::Bundle(bundle)) => {
-                if let Some(version) = bundle.version
-                    && version::is_newer(&version, &entry.version)
+                // The versions of the bundles, because the release tag can differ from them.
+                if !entry.wrote(&bundle.hash)
+                    && engine::is_newer(bundle.version.as_deref(), entry.bundle_version.as_deref())
                 {
                     checks.push(Check::warning(format!(
-                        "{path} updated itself to {version}, but mise has {}. reel-registry hasn't necessarily scanned that version",
+                        "{path} updated itself to {}, but mise has {}. reel-registry hasn't necessarily scanned that version",
+                        bundle.version.unwrap_or_default(),
                         entry.version
                     )));
                 }
@@ -257,11 +258,13 @@ mod tests {
         let entry = Entry {
             path: "/a/X.app".into(),
             kind: Kind::Bundle,
-            hash: String::new(),
+            hash: "hash 5.0".into(),
             package: "o/x".into(),
             tool: "aqua:x".into(),
             version: "1.0".into(),
             bundle_id: Some("x".into()),
+            bundle_version: Some("5.0".into()),
+            pending: None,
         };
         let tool = InstalledTool {
             name: "aqua:x".into(),
@@ -270,7 +273,7 @@ mod tests {
         };
         let bundle = |version: &str| {
             OnDisk::Bundle(BundleInfo {
-                hash: String::new(),
+                hash: format!("hash {version}"),
                 bundle_id: Some("x".into()),
                 version: Some(version.into()),
             })
@@ -280,11 +283,12 @@ mod tests {
             (checks[0].level, checks[0].message.clone())
         };
         let tools = [tool];
-        assert_eq!(check(&tools, bundle("1.0")).0, Level::Ok);
+        // Its own version is above the release tag 1.0.
+        assert_eq!(check(&tools, bundle("5.0")).0, Level::Ok);
         assert!(
-            check(&tools, bundle("2.0"))
+            check(&tools, bundle("6.0"))
                 .1
-                .contains("updated itself to 2.0")
+                .contains("updated itself to 6.0")
         );
         assert!(check(&tools, OnDisk::Missing).1.contains("missing"));
         assert!(check(&[], bundle("1.0")).1.contains("left over"));

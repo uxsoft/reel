@@ -35,6 +35,37 @@ pub struct Entry {
     /// `CFBundleIdentifier`, for bundles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
+    /// `CFBundleShortVersionString` of mise's copy, which can differ from `version`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_version: Option<String>,
+    /// What reel was about to write here. Still set if a sync was interrupted, and then either
+    /// this or the rest of the entry describes the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+}
+
+impl Entry {
+    /// Whether reel wrote the content with this hash.
+    pub fn wrote(&self, hash: &str) -> bool {
+        self.hash == hash || self.pending.as_ref().is_some_and(|p| p.hash == hash)
+    }
+
+    /// Whether a bundle with this ID is the app reel placed. A bundle without an ID never is.
+    pub fn is_app(&self, bundle_id: Option<&str>) -> bool {
+        bundle_id.is_some()
+            && (self.bundle_id.as_deref() == bundle_id
+                || self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.bundle_id.as_deref() == bundle_id))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -137,6 +168,11 @@ mod tests {
             tool: "aqua:r".into(),
             version: "1".into(),
             bundle_id: bundle_id.map(Into::into),
+            bundle_version: None,
+            pending: bundle_id.map(|id| Pending {
+                hash: "01".into(),
+                bundle_id: Some(id.into()),
+            }),
         };
         let (a, b) = (entry("/a", None), entry("/b", Some("id")));
         store.save(&[b.clone(), a.clone()]).unwrap();

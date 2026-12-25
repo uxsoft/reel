@@ -118,7 +118,8 @@ pub fn run(paths: &Paths) -> Result<Outcome> {
         file: main.clone(),
         added: Vec::new(),
     };
-    // A setting may live in conf.d or another global file. Hooks there run too.
+    // A setting may live in conf.d or another global file. mise joins the registries of all
+    // global files (tested with 2026.12.16), so a new list in the main file hides none of them.
     let present = Present::in_files(&paths.mise_global_configs())?;
     if present.is_complete() {
         return Ok(outcome);

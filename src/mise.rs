@@ -19,6 +19,15 @@ pub struct InstalledTool {
     pub install_path: PathBuf,
 }
 
+/// What `reel desktop sync` works with.
+#[derive(Debug, Default)]
+pub struct Inventory {
+    pub tools: Vec<InstalledTool>,
+    /// `true` in a `postinstall` hook. Another `mise use -g` running at the same time may have
+    /// installed a tool that isn't in the config yet, so a missing tool isn't necessarily gone.
+    pub incomplete: bool,
+}
+
 #[derive(Deserialize)]
 struct Record {
     version: String,
@@ -27,9 +36,7 @@ struct Record {
     active: bool,
 }
 
-type Inventory = BTreeMap<String, Vec<Record>>;
-
-fn parse(json: &str) -> Result<Inventory> {
+fn parse(json: &str) -> Result<BTreeMap<String, Vec<Record>>> {
     serde_json::from_str(json).context("cannot read the output of `mise ls`")
 }
 
@@ -136,14 +143,18 @@ impl Mise {
     }
 
     /// Like [`Self::installed`], with the tools the current `postinstall` hook is about.
-    pub fn installed_for_sync(&self) -> Result<Vec<InstalledTool>> {
+    pub fn inventory(&self) -> Result<Inventory> {
         let mut tools = self.installed()?;
-        if let Ok(json) = std::env::var("MISE_INSTALLED_TOOLS")
-            && !json.is_empty()
-        {
-            add_just_installed(&mut tools, &json)?;
+        // mise sets it only for `postinstall`, to `[]` if there was nothing to install.
+        let hook = std::env::var("MISE_INSTALLED_TOOLS").ok();
+        let hook = hook.filter(|json| !json.is_empty());
+        if let Some(json) = &hook {
+            add_just_installed(&mut tools, json)?;
         }
-        Ok(tools)
+        Ok(Inventory {
+            tools,
+            incomplete: hook.is_some(),
+        })
     }
 
     /// The names of all tools in the global config, installed or not.

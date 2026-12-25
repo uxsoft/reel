@@ -37,7 +37,7 @@ impl Platform for Stub {
         bail!("this platform isn't supported yet")
     }
 
-    fn place_bundle(&self, _: &Path, _: &Path) -> Result<()> {
+    fn place_bundle(&self, _: &Path, _: &Path, _: bool) -> Result<()> {
         bail!("this platform isn't supported yet")
     }
 

@@ -14,7 +14,7 @@ use anyhow::{Context, Result, ensure};
 use crate::{
     fsutil,
     platform::{Artifact, BundleInfo, Content, Platform},
-    state::{Entry, Kind, Store},
+    state::{Entry, Kind, Pending, Store},
     version,
 };
 
@@ -61,13 +61,30 @@ pub struct Installed {
     pub resolved: BTreeSet<String>,
     /// Packages that are installed, but whose sidecar can't be used.
     pub failed: BTreeSet<String>,
+    /// Without the registry's index: names after `aqua:` whose package isn't known. Any of them
+    /// may be a new name for an app that reel placed under another one.
+    pub unmapped: BTreeSet<String>,
+    /// In a `postinstall` hook, the list of tools can be incomplete. See [`crate::mise::Inventory`].
+    pub incomplete: bool,
 }
 
 impl Installed {
     /// The app is still installed, but reel doesn't know what it should look like.
     fn is_unclear(&self, entry: &Entry) -> bool {
         !self.resolved.contains(&entry.package)
-            && (self.failed.contains(&entry.package) || self.tools.contains(&entry.tool))
+            && (self.failed.contains(&entry.package)
+                || self.tools.contains(&entry.tool)
+                || self
+                    .unmapped
+                    .iter()
+                    .any(|name| *name == entry.package || !name.contains('/')))
+    }
+
+    /// The tool isn't in the list, but that doesn't mean yet that it is gone.
+    fn may_be_missing(&self, entry: &Entry) -> bool {
+        self.incomplete
+            && !self.resolved.contains(&entry.package)
+            && !self.tools.contains(&entry.tool)
     }
 }
 
@@ -114,7 +131,10 @@ pub fn plan(
     let desired = settle_claims(&owned, desired, installed, &mut plan.warnings);
 
     for entry in owned.values() {
-        if desired.contains_key(&entry.path) || installed.is_unclear(entry) {
+        if desired.contains_key(&entry.path)
+            || installed.is_unclear(entry)
+            || installed.may_be_missing(entry)
+        {
             continue;
         }
         match inspect(&entry.path) {
@@ -181,9 +201,9 @@ fn plan_removal(entry: &Entry, disk: OnDisk, plan: &mut Plan) {
             plan.ops.push(Op::Forget(entry.clone()));
             return;
         }
-        (OnDisk::File { hash }, Kind::File) => *hash == entry.hash,
+        (OnDisk::File { hash }, Kind::File) => entry.wrote(hash),
         // The hash doesn't matter, because an app may have updated itself.
-        (OnDisk::Bundle(bundle), Kind::Bundle) => same_app(bundle, entry),
+        (OnDisk::Bundle(bundle), Kind::Bundle) => entry.is_app(bundle.bundle_id.as_deref()),
         _ => false,
     };
     if ours {
@@ -231,16 +251,23 @@ fn plan_placement(owned: Option<&Entry>, artifact: Artifact, disk: OnDisk, plan:
         }
         (_, OnDisk::Missing) => false,
         (Content::File(_), OnDisk::File { .. } | OnDisk::Symlink) => false,
-        (Content::Bundle { .. }, OnDisk::Bundle(bundle)) if same_app(&bundle, owned) => {
-            if bundle
-                .version
-                .is_some_and(|v| version::is_newer(&v, &artifact.version))
-            {
-                // It updated itself. `reel doctor` compares its version with the recorded one.
+        (
+            Content::Bundle {
+                version: source, ..
+            },
+            OnDisk::Bundle(bundle),
+        ) if owned.is_app(bundle.bundle_id.as_deref()) => {
+            // Something reel wrote itself is replaced even by an older version, for example
+            // after a yank. So is the app of another package that had this path before.
+            let updated_itself = owned.package == artifact.package
+                && !owned.wrote(&bundle.hash)
+                && is_newer(bundle.version.as_deref(), source.as_deref());
+            if updated_itself {
                 return record(
                     Entry {
                         hash: owned.hash.clone(),
                         bundle_id: owned.bundle_id.clone(),
+                        pending: owned.pending.clone(),
                         ..wanted
                     },
                     plan,
@@ -263,8 +290,9 @@ fn plan_placement(owned: Option<&Entry>, artifact: Artifact, disk: OnDisk, plan:
     }
 }
 
-fn same_app(bundle: &BundleInfo, entry: &Entry) -> bool {
-    bundle.bundle_id.is_some() && bundle.bundle_id == entry.bundle_id
+/// Compares two `CFBundleShortVersionString`s.
+pub fn is_newer(on_disk: Option<&str>, source: Option<&str>) -> bool {
+    matches!((on_disk, source), (Some(a), Some(b)) if version::is_newer(a, b))
 }
 
 #[derive(Debug, Default)]
@@ -343,6 +371,12 @@ pub fn apply(
                 if new {
                     // Before the file exists. After a crash, reel still knows that it's its own.
                     entries.insert(artifact.path.clone(), artifact.entry());
+                } else if let Some(entry) = entries.get_mut(&artifact.path) {
+                    // After a crash, the file may have the old or the new content.
+                    let Entry {
+                        hash, bundle_id, ..
+                    } = artifact.entry();
+                    entry.pending = Some(Pending { hash, bundle_id });
                 }
                 place.push((artifact, new));
             }
@@ -363,7 +397,7 @@ pub fn apply(
         let result = match &artifact.content {
             Content::File(bytes) => fsutil::write_atomic(&artifact.path, bytes, 0o644, !new),
             Content::Bundle { source, .. } => platform
-                .place_bundle(source, &artifact.path)
+                .place_bundle(source, &artifact.path, !new)
                 .with_context(|| format!("cannot write {}", artifact.path.display())),
         };
         match result {
@@ -424,7 +458,7 @@ mod tests {
         Installed {
             tools: resolved.iter().map(|p| format!("aqua:{p}")).collect(),
             resolved: resolved.iter().map(|p| p.to_string()).collect(),
-            failed: BTreeSet::new(),
+            ..Installed::default()
         }
     }
 
@@ -496,6 +530,20 @@ mod tests {
             assert_eq!(run(disk("edited")), (vec![], 1));
             assert_eq!(run(OnDisk::Symlink), (vec![], 1));
         }
+    }
+
+    #[test]
+    fn an_interrupted_upgrade_can_be_removed() {
+        let mut entry = artifact("/m/a", "o/a", "old").entry();
+        entry.pending = Some(Pending {
+            hash: fsutil::sha256(b"new"),
+            bundle_id: None,
+        });
+        let run = |disk| run(std::slice::from_ref(&entry), &[], &installed(&[]), disk);
+        for state in [disk("old"), disk("new")] {
+            assert_eq!(run(state), (vec![Op::Remove(entry.clone())], 0));
+        }
+        assert_eq!(run(disk("edited")), (vec![], 1));
     }
 
     #[test]
@@ -572,6 +620,7 @@ mod tests {
                 source: "/i/X.app".into(),
                 hash: format!("hash {version}"),
                 bundle_id: Some("x".into()),
+                version: Some(version.into()),
             },
             package: "o/x".into(),
             tool: "aqua:x".into(),
@@ -617,6 +666,60 @@ mod tests {
             (vec![Op::Record(ahead.clone())], 0)
         );
         assert_eq!(run(&[ahead], &next, &here, on_disk(x, "2.0")), (vec![], 0));
+        // reel placed the newer one itself, and mise went back, for example after a yank.
+        let back = [bundle("0.9")];
+        let place_back = vec![Op::Place {
+            artifact: bundle("0.9"),
+            new: false,
+        }];
+        assert_eq!(
+            run(&owned, &back, &here, on_disk(x, "1.0")),
+            (place_back.clone(), 0)
+        );
+        let mut interrupted = bundle("0.8").entry();
+        interrupted.pending = Some(Pending {
+            hash: "hash 1.0".into(),
+            bundle_id: x.map(Into::into),
+        });
+        assert_eq!(
+            run(&[interrupted], &back, &here, on_disk(x, "1.0")),
+            (place_back, 0)
+        );
+
+        // The bundle's own version is stuck above the release tags.
+        let stuck = |tag: &str| {
+            let mut artifact = bundle("1.0");
+            artifact.version = tag.into();
+            if let Content::Bundle { hash, .. } = &mut artifact.content {
+                *hash = format!("hash of {tag}");
+            }
+            artifact
+        };
+        let placed = OnDisk::Bundle(BundleInfo {
+            hash: "hash of 0.1".into(),
+            bundle_id: x.map(Into::into),
+            version: Some("1.0".into()),
+        });
+        let (ops, _) = run(&[stuck("0.1").entry()], &[stuck("0.2")], &here, placed);
+        assert!(matches!(ops[..], [Op::Place { .. }]));
+
+        // Another package takes over the path, even from an app that updated itself.
+        let mut fork = bundle("0.5");
+        fork.package = "o/fork".into();
+        let (ops, _) = run(
+            &owned,
+            std::slice::from_ref(&fork),
+            &installed(&["o/fork"]),
+            on_disk(x, "2.0"),
+        );
+        assert_eq!(
+            ops,
+            [Op::Place {
+                artifact: fork,
+                new: false
+            }]
+        );
+
         // Another app, or none that can be identified.
         for id in [Some("y"), None] {
             assert_eq!(run(&owned, &next, &here, on_disk(id, "0")), (vec![], 1));

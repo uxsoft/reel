@@ -598,24 +598,30 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
        Gatekeeper doesn't prompt for apps installed this way. The doc states this trust trade-off: the registry's
        scans take the place of notarization.
 5. Compare with `~/.local/state/reel/owned.json` (each record: path, sha256 or bundle hash, tool, version, and for an `.app`
-   its bundle ID, `CFBundleIdentifier`):
+   its bundle ID, `CFBundleIdentifier`, and the `CFBundleShortVersionString` of mise's copy):
    - Place missing or outdated files. A file that was changed by hand is overwritten while its app is installed. **Never overwrite a path that isn't in `owned.json`**: print a warning and
      skip it.
    - Remove owned files whose tool is no longer installed, or that the current version no longer needs. If the
      file was changed by hand (hash mismatch), keep it and its record, and warn. A reinstall takes it over again.
    - If the tool is installed but its registry entry or sidecar can't be read, is invalid or is gone, keep its files and
      warn. Being offline never removes a launcher.
+   - A `postinstall` hook doesn't remove files of a tool that is only missing from the list. Another `mise use -g` may be
+     running that hasn't written its config yet. The next `postuninstall` hook or manual sync removes them.
    - If two packages want the same path, the current owner keeps it, otherwise the first by package name. Warn.
    - An owned `.app` whose hash doesn't match may have updated itself (§9), so for bundles the bundle ID decides, not the
      hash:
      - **Same bundle ID, tool removed:** remove it. It's still the app reel placed, and a bundle holds no user data.
-     - **Same bundle ID, tool still installed:** if its `CFBundleShortVersionString` is newer than mise's version, leave it,
-       because a downgrade could break the app's data, and the app would only update again. `reel doctor` reports it.
-       Otherwise replace it with mise's copy.
+     - **Same bundle ID, tool still installed:** if it updated itself, leave it, because a downgrade could break the app's
+       data, and the app would only update again. `reel doctor` reports it. It counts as updated if its hash isn't one reel
+       placed and its `CFBundleShortVersionString` is newer than that of mise's copy (not mise's version, because upstreams
+       don't always keep the two in step). Otherwise replace it with mise's copy, even with an older one after a yank.
+     - **Another package takes over the path:** replace the app.
      - **Another bundle ID, or none that can be read:** it's not our app any more. Keep it and warn.
 6. Write `owned.json` atomically (temp file + rename) under a lock file, because mise may run hooks for several
    tools at once. The lock covers the whole sync, including step 1, so the last hook sees the final state. New files are
-   recorded before they are placed, so reel still knows them after a crash.
+   recorded before they are placed, and for replaced files the record holds the old and the new hash until the file is
+   written, so reel still knows them after a crash. Bundles are copied to a temporary folder and renamed, so a failed copy
+   leaves nothing behind.
 
 The sync is a full reconciliation, so a missed hook is fixed on the next run or by running `reel desktop sync` by hand.
 `MISE_INSTALLED_TOOLS` only adds to the inventory. It doesn't say whether a tool was installed globally, so an app that

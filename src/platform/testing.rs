@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use super::{Artifact, BundleInfo, Content, Platform};
+use super::{Artifact, BundleInfo, Content, Platform, replace_folder};
 use crate::{
     doctor::Check,
     fsutil,
@@ -70,6 +70,7 @@ impl Platform for TestPlatform {
                     source: source.clone(),
                     hash: info.hash,
                     bundle_id: info.bundle_id,
+                    version: info.version,
                 },
             ));
         }
@@ -89,15 +90,14 @@ impl Platform for TestPlatform {
         })
     }
 
-    fn place_bundle(&self, source: &Path, path: &Path) -> Result<()> {
-        if path.exists() {
-            fs::remove_dir_all(path)?;
-        }
-        fs::create_dir_all(path)?;
-        for name in ["id", "version"] {
-            fs::copy(source.join(name), path.join(name))?;
-        }
-        Ok(())
+    fn place_bundle(&self, source: &Path, path: &Path, replace: bool) -> Result<()> {
+        replace_folder(path, replace, |new| {
+            fs::create_dir(new)?;
+            for name in ["id", "version"] {
+                fs::copy(source.join(name), new.join(name))?;
+            }
+            Ok(())
+        })
     }
 
     fn remove_bundle(&self, path: &Path) -> Result<()> {

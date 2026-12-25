@@ -92,7 +92,8 @@ pub struct Registry {
     source: Source,
     cache: PathBuf,
     client: OnceCell<Client>,
-    /// Set after the first network error, so that being offline costs only one timeout.
+    /// Set once the server can't be reached, so that being offline costs only one timeout.
+    /// Errors of a single file don't count.
     offline: Cell<bool>,
     warnings: RefCell<Vec<String>>,
 }
@@ -120,12 +121,23 @@ impl Registry {
         self.warnings.take()
     }
 
+    fn warn(&self, warning: String) {
+        let mut warnings = self.warnings.borrow_mut();
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+
     pub fn index(&self) -> Result<Index> {
         let file = self
             .file("registry.yaml")?
             .context("the registry has no registry.yaml")?;
         let yaml = fs::read_to_string(&file)?;
-        Index::parse(&yaml).context("cannot read the registry's registry.yaml")
+        let index = Index::parse(&yaml).context("cannot read the registry's registry.yaml")?;
+        for skipped in &index.skipped {
+            self.warn(format!("skipping a package of the registry: {skipped}"));
+        }
+        Ok(index)
     }
 
     /// The text of `reel.toml`, or `None` if the package has no sidecar.
@@ -178,6 +190,11 @@ impl Registry {
                 .flatten();
             self.request(&format!("{base}/{path}"), etag)
         };
+        if let Err(error) = &result
+            && is_unreachable(error)
+        {
+            self.offline.set(true);
+        }
         match result {
             Ok(Response::NotModified) => Ok(Some(file)),
             Ok(Response::NotFound) => {
@@ -203,17 +220,15 @@ impl Registry {
                 Ok(Some(file))
             }
             Err(error) if cached => {
-                if !self.offline.replace(true) {
-                    self.warnings
-                        .borrow_mut()
-                        .push(format!("using the cached registry: {error:#}"));
-                }
+                // Being offline affects every file, so one warning is enough.
+                self.warn(if self.offline.get() {
+                    "the registry can't be reached, so cached files are used".to_owned()
+                } else {
+                    format!("using the cached {path}: {error:#}")
+                });
                 Ok(Some(file))
             }
-            Err(error) => {
-                self.offline.set(true);
-                Err(error.context(format!("cannot download {path} from the registry")))
-            }
+            Err(error) => Err(error.context(format!("cannot download {path} from the registry"))),
         }
     }
 
@@ -254,6 +269,23 @@ impl Registry {
     }
 }
 
+/// A connection error or a timeout, as opposed to a bad answer.
+fn is_unreachable(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if let Some(error) = cause.downcast_ref::<reqwest::Error>() {
+            return error.is_connect() || error.is_timeout();
+        }
+        // Errors while reading the body arrive wrapped in an io::Error.
+        cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+            error.kind() == std::io::ErrorKind::TimedOut
+                || error
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+                    .is_some_and(|inner| inner.is_connect() || inner.is_timeout())
+        })
+    })
+}
+
 enum Response {
     NotModified,
     NotFound,
@@ -287,6 +319,9 @@ struct RawAlias {
 #[derive(Debug, Default)]
 pub struct Index {
     names: BTreeMap<String, Package>,
+    /// Why packages were left out. aqua allows names that reel has no use for, for example
+    /// `owner/repo/tool`, and one of them must not stop the other apps.
+    skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,9 +338,20 @@ impl Index {
             let name = match (package.name, package.repo_owner, package.repo_name) {
                 (Some(name), _, _) => name,
                 (None, Some(owner), Some(repo)) => format!("{owner}/{repo}"),
-                _ => bail!("a package has neither a name nor an owner and repo"),
+                _ => {
+                    index
+                        .skipped
+                        .push("it has neither a name nor an owner and repo".into());
+                    continue;
+                }
             };
-            let id = Package::parse(&name)?;
+            let id = match Package::parse(&name) {
+                Ok(id) => id,
+                Err(error) => {
+                    index.skipped.push(error.to_string());
+                    continue;
+                }
+            };
             index.add(name, &id)?;
             for alias in package.aliases {
                 index.add(alias.name, &id)?;
@@ -470,6 +516,10 @@ mod tests {
   - {repo_owner: a, repo_name: x, aliases: [{name: app}]}
   - {repo_owner: b, repo_name: x, aliases: [{name: app}]}";
         assert!(Index::parse(ambiguous).is_err());
+    }
+
+    #[test]
+    fn unusable_packages_are_skipped() {
         for (owner, repo) in [
             ("..", "x"),
             ("a", ".."),
@@ -477,8 +527,17 @@ mod tests {
             ("a", "x?y"),
             ("", "x"),
         ] {
-            let yaml = format!("packages: [{{repo_owner: '{owner}', repo_name: '{repo}'}}]");
-            assert!(Index::parse(&yaml).is_err(), "{owner}/{repo} was accepted");
+            let yaml = format!(
+                "packages:
+  - {{repo_owner: '{owner}', repo_name: '{repo}', aliases: [{{name: bad}}]}}
+  - {{repo_owner: o, repo_name: r, name: o/r/gui}}
+  - {{type: http}}
+  - {{repo_owner: o, repo_name: good, aliases: [{{name: good}}]}}"
+            );
+            let index = Index::parse(&yaml).unwrap();
+            assert_eq!(index.skipped.len(), 3);
+            let names: Vec<_> = index.names.keys().collect();
+            assert_eq!(names, ["good", "o/good"], "{owner}/{repo}");
         }
     }
 
@@ -566,13 +625,15 @@ mod tests {
         assert_eq!(read(&open(), "a/b").unwrap(), "two");
         assert_eq!(read(&open(), "missing"), None);
 
-        // A server error falls back to the cache, and asks only once.
+        // A server error falls back to the cache. The other files are still requested.
         *server.body.lock().unwrap() = "error";
         let registry = open();
         assert_eq!(read(&registry, "a/b").unwrap(), "two");
         assert_eq!(read(&registry, "a/b").unwrap(), "two");
-        assert_eq!(registry.take_warnings().len(), 1);
         assert!(registry.file("not-cached").is_err());
+        *server.body.lock().unwrap() = "three";
+        assert_eq!(read(&registry, "other").unwrap(), "three");
+        assert_eq!(registry.take_warnings().len(), 1);
 
         assert_eq!(
             *server.log.lock().unwrap(),
@@ -581,7 +642,10 @@ mod tests {
                 "/a/b 304",
                 "/a/b 200",
                 "/missing 404",
-                "/a/b 500"
+                "/a/b 500",
+                "/a/b 500",
+                "/not-cached 500",
+                "/other 200"
             ]
         );
     }
@@ -596,10 +660,13 @@ mod tests {
             .unwrap();
         let registry = Registry::new(Source::Remote(format!("http://{address}")), temp.path());
         assert!(registry.file("registry.yaml").is_err());
+        assert!(registry.offline.get());
 
         let cached = registry.cache.join("files/registry.yaml");
         fsutil::write_atomic(&cached, REGISTRY.as_bytes(), 0o644, true).unwrap();
-        assert!(registry.index().is_ok());
+        // The failure above was for a file without a copy, so the warning is still due.
+        assert!(registry.index().is_ok() && registry.index().is_ok());
+        assert_eq!(registry.take_warnings().len(), 1);
 
         let other = Registry::new(Source::Remote(format!("http://{address}/x")), temp.path());
         assert!(other.index().is_err());

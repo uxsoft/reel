@@ -47,6 +47,8 @@ mod tests {
             tool: "aqua:disktree".into(),
             version: "0.11.0".into(),
             bundle_id: None,
+            bundle_version: None,
+            pending: None,
         };
         assert_eq!(
             render(&[entry]),

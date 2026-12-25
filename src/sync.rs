@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 
 use crate::{
     engine::{self, Installed, Report},
-    mise::InstalledTool,
+    mise::Inventory,
     platform::Platform,
     registry::Registry,
     sidecar::Sidecar,
@@ -19,14 +19,15 @@ pub fn sync(
     store: &Store,
     registry: &Registry,
     platform: &dyn Platform,
-    inventory: impl FnOnce() -> Result<Vec<InstalledTool>>,
+    inventory: impl FnOnce() -> Result<Inventory>,
 ) -> Result<Report> {
     let _lock = store.lock()?;
     let owned = store.load()?;
-    let tools = inventory()?;
+    let Inventory { tools, incomplete } = inventory()?;
 
     let mut installed = Installed {
         tools: tools.iter().map(|tool| tool.name.clone()).collect(),
+        incomplete,
         ..Installed::default()
     };
     let mut warnings = Vec::new();
@@ -38,7 +39,16 @@ pub fn sync(
     if tools.iter().any(|tool| tool.name.starts_with("aqua:")) {
         match registry.index() {
             Ok(index) => resolved = index.resolve(&tools),
-            Err(error) => errors.push(format!("{error:#}")),
+            Err(error) => {
+                errors.push(format!("{error:#}"));
+                // owned.json still knows the packages of the tools it lists.
+                installed.unmapped = tools
+                    .iter()
+                    .filter(|tool| owned.iter().all(|entry| entry.tool != tool.name))
+                    .filter_map(|tool| tool.name.strip_prefix("aqua:"))
+                    .map(str::to_owned)
+                    .collect();
+            }
         }
     }
     for item in resolved {
@@ -106,8 +116,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        mise::InstalledTool,
         platform::testing::{TestPlatform, write_bundle},
-        registry::Source,
+        registry::{Package, Source},
         sidecar::Os,
     };
 
@@ -169,16 +180,25 @@ mod tests {
         }
 
         fn sync(&self, tools: &[InstalledTool]) -> Report {
+            self.sync_with(tools, false)
+        }
+
+        /// As a `postinstall` hook.
+        fn hook(&self, tools: &[InstalledTool]) -> Report {
+            self.sync_with(tools, true)
+        }
+
+        fn sync_with(&self, tools: &[InstalledTool], incomplete: bool) -> Report {
             let registry = Registry::new(
                 Source::Local(self.base.join("registry")),
                 Path::new("/unused"),
             );
-            sync(
-                &self.store,
-                &registry,
-                &self.platform,
-                || Ok(tools.to_vec()),
-            )
+            sync(&self.store, &registry, &self.platform, || {
+                Ok(Inventory {
+                    tools: tools.to_vec(),
+                    incomplete,
+                })
+            })
             .unwrap()
         }
 
@@ -297,6 +317,83 @@ mod tests {
     }
 
     #[test]
+    fn a_new_name_without_the_index_removes_nothing() {
+        let world = World::new(Os::Linux);
+        let long = world.install("aqua:o/one", "1.0");
+        let short = world.install("aqua:one", "1.0");
+        let index = fs::read_to_string(world.base.join("registry/registry.yaml")).unwrap();
+        for (before, after) in [(&long, &short), (&short, &long)] {
+            world.sync(std::slice::from_ref(before));
+            world.write("registry/registry.yaml", "{");
+            let report = world.sync(std::slice::from_ref(after));
+            assert_eq!((report.errors.len(), report.removed.len()), (1, 0));
+            assert!(world.read("one.desktop").is_some());
+            world.write("registry/registry.yaml", &index);
+        }
+        // Another long name can't be the same app.
+        world.write("registry/registry.yaml", "{");
+        let other = world.install("aqua:o/two", "1.0");
+        assert_eq!(world.sync(&[other]).removed.len(), 1);
+    }
+
+    #[test]
+    fn an_install_hook_removes_no_missing_apps() {
+        let world = World::new(Os::Linux);
+        let one = world.install("aqua:one", "1.0");
+        let two = world.install("aqua:two", "1.0");
+        // Two `mise use -g` at once: neither is in the config yet.
+        assert_quiet(&world.hook(std::slice::from_ref(&one)));
+        assert_quiet(&world.hook(std::slice::from_ref(&two)));
+        assert!(world.read("one.desktop").is_some() && world.read("two.desktop").is_some());
+        // Any other sync removes what is gone.
+        assert_eq!(world.sync(&[two]).removed.len(), 1);
+    }
+
+    #[test]
+    fn an_interrupted_upgrade_leaves_nothing_behind() {
+        let world = World::new(Os::Linux);
+        world.sync(&[world.install("aqua:one", "1.0")]);
+        let state = world.base.join("state/owned.json");
+        let desktop = world.platform.root.join("one.desktop");
+        // The new content can't be written, so the record keeps what was about to happen.
+        let old = fs::read(&desktop).unwrap();
+        fs::remove_file(&desktop).unwrap();
+        fs::remove_dir(&world.platform.root).unwrap();
+        fs::write(&world.platform.root, "in the way").unwrap();
+        let next = world.install("aqua:one", "1.1");
+        let registry = Registry::new(Source::Local(world.base.join("registry")), Path::new("/x"));
+        let app = Sidecar::parse("app_id = 'one'\n[linux.desktop]\nfile = 'app.desktop'")
+            .unwrap()
+            .resolve(
+                &next,
+                &Package::parse("o/one").unwrap(),
+                &registry,
+                Os::Linux,
+                ARCH,
+            )
+            .unwrap();
+        let artifact = world.platform.artifacts(&app, &mut Vec::new()).unwrap();
+        let plan = engine::Plan {
+            ops: vec![engine::Op::Place {
+                artifact: artifact[0].clone(),
+                new: false,
+            }],
+            ..engine::Plan::default()
+        };
+        let owned = world.store.load().unwrap();
+        let report = engine::apply(&world.store, &world.platform, owned, plan).unwrap();
+        assert_eq!(report.errors.len(), 1);
+        assert!(fs::read_to_string(&state).unwrap().contains("pending"));
+
+        fs::remove_file(&world.platform.root).unwrap();
+        fs::create_dir(&world.platform.root).unwrap();
+        fs::write(&desktop, &old).unwrap();
+        assert_quiet(&world.sync(&[next]));
+        assert!(!fs::read_to_string(&state).unwrap().contains("pending"));
+        assert_eq!(world.sync(&[]).removed.len(), 1);
+    }
+
+    #[test]
     fn a_failed_inventory_or_state_changes_nothing() {
         let world = World::new(Os::Linux);
         let one = world.install("aqua:one", "1.0");
@@ -305,7 +402,12 @@ mod tests {
         let failing = || anyhow::bail!("mise failed");
         assert!(sync(&world.store, &registry, &world.platform, failing).is_err());
         fs::write(world.store.dir().join("owned.json"), "{").unwrap();
-        assert!(sync(&world.store, &registry, &world.platform, || Ok(Vec::new())).is_err());
+        assert!(
+            sync(&world.store, &registry, &world.platform, || Ok(
+                Inventory::default()
+            ))
+            .is_err()
+        );
         assert!(world.read("one.desktop").is_some());
     }
 
@@ -336,6 +438,16 @@ mod tests {
         assert_eq!(world.read("one.app/version").unwrap(), "2.0");
         assert_eq!(world.sync(&[]).removed.len(), 1);
         assert!(!world.platform.root.join("one.app").exists());
+
+        // An install that fails halfway leaves nothing, and works the next time.
+        let two = world.install("aqua:two", "1.0");
+        fs::remove_file(two.install_path.join("two.app/version")).unwrap();
+        assert_eq!(world.sync(std::slice::from_ref(&two)).errors.len(), 1);
+        assert_eq!(fs::read_dir(&world.platform.root).unwrap().count(), 0);
+        assert!(world.store.load().unwrap().is_empty());
+        let two = world.install("aqua:two", "1.0");
+        assert_quiet(&world.sync(&[two]));
+        assert_eq!(world.read("two.app/version").unwrap(), "1.0");
     }
 
     #[test]
@@ -359,7 +471,10 @@ mod tests {
                         assert_eq!(active.fetch_add(1, Ordering::SeqCst), 0);
                         thread::sleep(std::time::Duration::from_millis(5));
                         active.fetch_sub(1, Ordering::SeqCst);
-                        Ok(tools.to_vec())
+                        Ok(Inventory {
+                            tools: tools.to_vec(),
+                            incomplete: false,
+                        })
                     });
                     assert_quiet(&report.unwrap());
                 });

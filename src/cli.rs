@@ -57,9 +57,7 @@ pub fn run() -> Result<ExitCode> {
             let mise = Mise::find(&paths.home)?;
             let registry = Registry::new(Source::from_env(&paths.home)?, &paths.cache);
             let platform = platform::current(&paths);
-            let report = sync::sync(&store, &registry, platform.as_ref(), || {
-                mise.installed_for_sync()
-            })?;
+            let report = sync::sync(&store, &registry, platform.as_ref(), || mise.inventory())?;
             report.print();
             report.errors.is_empty()
         }
