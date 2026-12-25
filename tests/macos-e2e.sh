@@ -23,7 +23,7 @@ wait_for() {
   return 1
 }
 
-indexed() { mdfind "kMDItemCFBundleIdentifier == '$ID'" | grep -qxF "$APP"; }
+indexed() { mdfind "kMDItemCFBundleIdentifier == '$ID'" 2>/dev/null | grep -qxF "$APP"; }
 not_indexed() { ! indexed; }
 running() { pgrep -f "^$APP/Contents/MacOS/" >/dev/null; }
 
@@ -40,7 +40,8 @@ codesign --verify --deep --strict "$APP" || fail "the signature is invalid"
 
 echo "== Spotlight"
 mdutil -s /
-wait_for 40 indexed || fail "Spotlight doesn't find the app"
+# A fresh runner is still indexing itself, so this can take a minute.
+wait_for 180 indexed || fail "Spotlight doesn't find the app"
 
 echo "== start"
 open -b "$ID"
@@ -56,5 +57,5 @@ mv "$config.new" "$config"
 mise prune
 [ ! -e "$APP" ] || fail "the app is still there after mise prune"
 [ -d "$OTHER/Contents" ] || fail "an unrelated app is gone"
-wait_for 40 not_indexed || fail "Spotlight still finds the app"
+wait_for 180 not_indexed || fail "Spotlight still finds the app"
 echo "== ok"
