@@ -511,6 +511,7 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   major version away. Blocking would keep users on older versions, which usually have the same problem.
 - **Start check.** With `scan.version_args` the program is started. Without it, the check covers the architecture and the
   glibc version (Linux) or the code signature (macOS). `reel desktop sync` isn't part of it: the end-to-end tests cover it.
+  The signature is checked on a copy of the `.app` without the link that mise adds when a recipe renames the program (§8.2).
 - **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
   the app can't change. Only one job sees the VirusTotal key, and only `approve.yml` can write to the repository.
 - **Approving.** `approve.yml` runs `main`'s code and doesn't trust the record's own verdict: it works it out again from the
@@ -569,6 +570,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
    - **macOS**:
      - Copy the `.app` to `~/Applications/<Name>.app` with `ditto` (a copy, because Launchpad and Spotlight ignore
        symlinks). Then touch the bundle so LaunchServices notices it.
+     - Leave out the link that mise adds in `Contents/MacOS` when a recipe renames the program (SteamInRust:
+       `steam-in-rust` → `steam-rs`). A signed bundle may not contain added files, so with the link the signature is invalid.
      - Upstream signatures are kept as they are. mise downloads over HTTPS without the quarantine flag, so
        Gatekeeper doesn't prompt for apps installed this way. The doc states this trust trade-off: the registry's
        scans take the place of notarization.
@@ -613,6 +616,8 @@ Not covered:
 - What an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub itself.
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
+- **An app that updates itself.** On macOS, SteamInRust downloads new releases from upstream and installs them at the next
+  start, by default and without waiting for our scan. mise keeps showing the old version. On Linux it only announces them.
 
 ## 10. Known limits and open questions
 
