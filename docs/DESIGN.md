@@ -150,17 +150,20 @@ uxsoft/reel-registry
 │   ├── madonchik123/SteamInRust/build.sh   # gap builds: linux-x64, linux-arm64
 │   └── uxsoft/girard-rs/build.sh           # gap build: linux-arm64
 ├── candidates/<owner>/<repo>/<version>.json  # a version being checked, added by watch.yml's PR (§7.1)
-├── scans/<owner>/<repo>/<version>.json     # scan records (one per approved or blocked version)
-├── schema/                           # JSON Schemas: reel.toml, candidates/ (and samples that test them)
+├── scans/<owner>/<repo>/<version>.json     # scan records, one per approved version (§7.2)
+├── schema/                           # JSON Schemas: reel.toml, candidates/, scans/, build.json (and samples that test them)
 ├── policy/                           # conftest policies for lint: aqua's, plus reel's aliases and allow-list
-├── scripts/                          # watch.py (the release watcher, with tests), check-reel-toml.sh
+│                                     # yara-ignore.txt: YARA rules with known false positives
+├── scripts/                          # watch.py, scan.py + smoke.sh, approve.py, yank.py, allowlist.py (with tests),
+│                                     # check-reel-toml.sh
 └── .github/workflows/
     ├── lint.yml       # aqua schema + lint, exactly one unique alias per package that follows the naming rule,
     │                  # reel.toml schema, desktop-file-validate
     ├── watch.yml      # cron: new upstream releases → PR
     ├── build.yml      # gap builds → release <app>-v<version> with attestations
     ├── scan.yml       # scan + smoke install, on version-bump PRs
-    └── approve.yml    # add the version to the allow-list, auto-merge
+    ├── approve.yml    # add the version to the allow-list and merge, or label the PR blocked
+    └── yank.yml       # withdraw an approved version
 ```
 
 ### 5.1 The allow-list gate (`version_overrides`)
@@ -183,6 +186,9 @@ reel recipe ends with this pattern. **Only the CI bot edits the constraints.**
   `0.12.0` and `v0.12.0` and accepts either match. Leaving a version off the list blocks both spellings, but excluding
   only one of them would not.
 - **Pre-releases** are listed like any other tag, for example `"v1.0.0-rc.1"`.
+- **An empty list** (`Version in []`) is allowed only next to a yank. Yanking the last approved version leaves one, so a bad
+  release can always be pulled at once. Nothing is installable then, and mise reports "no versions found" for `latest`.
+  The watcher proposes the newest release that isn't yanked or rejected, even if it is older.
 - **No `no_asset` next to `error_message`.** mise checks `no_asset` first, and then prints "no asset released" instead of
   the message.
 
@@ -374,6 +380,7 @@ app = "SteamInRust.app"
 | `linux.icons[]` | `{src \| registry_file, size, name}`. `size` is `scalable` or `NxN`. |
 | `linux.icon_tree` | A hicolor-style tree to copy as is. |
 | `macos.app` | Path in the install dir of the `.app` bundle. |
+| `scan.version_args` | Arguments that make the program print something and exit with 0 without opening a window, e.g. `["--version"]`. The smoke test starts the program with them (§7.2). The reel helper ignores `[scan]`. |
 | `watch.prerelease` | `true` lets the release watcher propose upstream pre-releases (§7.1). The reel helper ignores `[watch]`. |
 
 Variables: `{version}` (without the `v`), `{arch}` (`x86_64`/`aarch64`), `{install_dir}` (the mise install path).
@@ -391,12 +398,12 @@ A gap build is our own build of a platform that upstream doesn't ship.
      resolve it again, so they, the PR and the lockfile scan all refer to the same source even if upstream moves the tag.
      Only a build started by hand for a version without a candidate file resolves the tag itself, once, at the start.
   2. Build on **native runners**: `ubuntu-22.04` (x64, glibc 2.35 baseline, so it runs on Ubuntu 22.04+ and current
-     Arch), `ubuntu-24.04-arm` (arm64), and `macos-14` (only if the macOS build is missing). Toolchains come from
+     Arch), `ubuntu-24.04-arm` (arm64), and `macos-15` (only if the macOS build is missing). Toolchains come from
      the upstream `rust-toolchain.toml` / `Cargo.lock` (`cargo build --locked --release`).
   3. macOS: ad-hoc sign (`codesign --force --deep -s -`), because Apple silicon refuses unsigned arm64 code.
   4. Write `SHA256SUMS` and attest every archive with `actions/attest-build-provenance`.
   5. Publish to the reel-registry release `<repo>-v<version>` (for example `girard-rs-v0.1.67`), with a `build.json`
-     that names the upstream `commit` and the sha256 of every archive. The rules below keep a scan from passing on one
+     that names the upstream `commit` and the sha256 of every archive (`schema/build.schema.json`). The rules below keep a scan from passing on one
      archive while users get another:
      - If the release already has a `build.json` for this commit that covers every gap platform, do nothing.
      - If it is for another commit (upstream moved the tag), delete `build.json` first, replace the archives, and upload
@@ -420,18 +427,18 @@ watch (hourly) ──► PR "disktree 0.11.0 → 0.12.0"
                      │     ├ upstream checksum file verified, sha256 recorded
                      │     ├ upstream attestation / cosign / SLSA verified when published
                      │     ├ VirusTotal hash lookup (upload if unknown); fail if any engine flags it as malicious
-                     │     │  (flagged by 1-2 engines → maintainer label)
+                     │     │  (1-2 engines → label needs-maintainer, a maintainer can accept it)
                      │     ├ ClamAV + YARA rules over the extracted tree
                      │     ├ osv-scanner + cargo audit on the source lockfile at the tagged commit
-                     │     │  (fail on critical/high CVEs with a fix available; warn otherwise)
+                     │     │  (warns only)
                      │     ├ OpenSSF Scorecard for the upstream repo (warns only, the score is recorded)
-                     │     ├ aqua lint/schema, reel.toml schema, desktop-file-validate
-                     │     └ smoke test: `mise install` + `reel desktop sync` + `<bin> --version` (if supported)
-                     │        in ubuntu:22.04 and archlinux containers, and on macos-14
+                     │     ├ every file reel.toml names is in the archive, desktop-file-validate
+                     │     └ smoke test: `mise install` + start check in ubuntu:22.04 (x64, arm64) and
+                     │        archlinux containers, and on macos-15
                      │
                      └─► approve
-                           ├ all blocking checks green → bot adds the tag to version_constraint, writes
-                           │  scans/<owner>/<repo>/<version>.json, regenerates registry.yaml, auto-merges
+                           ├ all blocking checks green, and lint.yml too → bot adds the tag to version_constraint,
+                           │  writes scans/<owner>/<repo>/<version>.json, regenerates registry.yaml, merges
                            └ any blocking check red → label `blocked`, version stays uninstallable
 ```
 
@@ -468,12 +475,49 @@ marks every run as failed until the recipe changes.
   hashes the token into its ETags and `GITHUB_TOKEN` is new in every run, so the watcher derives the ETag from the cached
   body. If GitHub changes that formula, requests answer 200 again and the run logs a warning.
 
-### 7.2 Other rules
+### 7.2 Scan and approval (`scan.yml`, `approve.yml`)
+
+The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on the PR branch and starts `approve.yml` on
+`main` when it is done.
+
+| Check | Blocks when | Otherwise |
+|---|---|---|
+| Upstream checksum | the file is missing, or it or GitHub's digest doesn't match | sha256 recorded |
+| Attestation, cosign, SLSA | published but doesn't verify | none published, or signed with an unknown key: warn |
+| Gap build | `build.json` is missing, invalid or for another commit, a digest differs, or our attestation fails | digests recorded |
+| VirusTotal (archives and programs) | any engine says malicious, an error, a timeout, or no API key | suspicious: warn |
+| ClamAV, YARA (YARA Forge core rules) | any match, a scan error, or a file over the size limit | - |
+| Files | the program, `.desktop` file, icons or `.app` are missing or invalid | - |
+| Smoke test | the install fails, mise got another file than the scanned one, or the start check fails | - |
+| osv-scanner, cargo audit | never | advisories are recorded: warn |
+| OpenSSF Scorecard | never | score recorded |
+
+- **Failing closed.** A blocking check that didn't run counts as failed. ClamAV and YARA first have to detect a test file.
+- **CVEs only warn.** Most findings are in dependencies whose vulnerable code an app may never reach, and the fix is often a
+  major version away. Blocking would keep users on older versions, which usually have the same problem.
+- **Start check.** With `scan.version_args` the program is started. Without it, the check covers the architecture and the
+  glibc version (Linux) or the code signature (macOS). `reel desktop sync` isn't part of it: the end-to-end tests cover it.
+- **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
+  the app can't change. Only one job sees the VirusTotal key, and only `approve.yml` can write to the repository.
+- **Approving.** `approve.yml` runs `main`'s code and doesn't trust the record's own verdict: it works it out again from the
+  checks and the recipe. It then checks that the PR is open and still at the scanned commit, that it changes only the
+  candidate file, that `lint.yml` passed, and that the tag, the upstream files and the gap release are unchanged. It
+  commits the approval to the PR branch and merges exactly that commit. If that fails, the branch goes back to the scanned
+  commit. The merge goes through the API, because the repo has no branch protection and so no auto-merge.
+- **Blocked versions.** The PR gets the label `blocked` and a comment. Their record isn't committed, because the watcher
+  leaves branches with other commits alone and would no longer rescan the version after a tag move. It is kept for 90 days
+  as the run's `scan-record` artifact.
+- **Accepting a detection.** If 1-2 VirusTotal engines are the only blocker, the PR also gets `needs-maintainer`. A
+  maintainer can start `approve.yml` with `accept_virustotal` and a reason, which go into the record. Nothing else can be
+  accepted.
+
+### 7.3 Other rules
 
 - **New recipes** arrive as normal PRs, run the same checks, and need a maintainer to merge them.
-- **Yanking**: a maintainer-merged PR (or a `yank` workflow dispatch) removes the tag from the
-  top-level list and adds a `Version == "vX"` override with an error message (§5.1). `mise upgrade` then moves users off
-  the version, and the error tells anyone who pinned it.
+- **Yanking**: `yank.yml` (inputs `app`, `version`, `reason`), or a PR by a maintainer, removes the tag from the list and
+  adds a `Version == "vX"` override with an error message (§5.1). The workflow pushes straight to `main` and writes the
+  reason to the scan record. `mise upgrade` then moves users off the version, and the error tells anyone who pinned it.
+  A yanked version can't be approved again.
 - Secrets: `VIRUSTOTAL_API_KEY` as a repository secret. Workflows use the least `permissions:` they need, and
   actions are pinned by SHA.
 
@@ -538,7 +582,8 @@ The chain from upstream to the user's desktop:
 
 1. **Registry review**: each recipe is a human-merged PR. Only the bot edits version constraints, and only after the scans
    pass.
-2. **Registry scans** (section 7): malware (VirusTotal, ClamAV, YARA), dependency CVEs, repo health, and a smoke install.
+2. **Registry scans** (section 7): malware (VirusTotal, ClamAV, YARA) and a smoke install. Dependency CVEs and repo health
+   are recorded, but don't block.
 3. **Allow-list**: mise can resolve only scanned versions. Newer upstream releases fail closed.
 4. **Integrity on the client**: mise checks the checksum from the recipe and records it in `mise.lock`. A later
    install from the lockfile must match it.
@@ -549,8 +594,10 @@ The chain from upstream to the user's desktop:
 7. **Trust boundaries**: mise only runs hooks from trusted configs. The global config is trusted by default. Adding
    `aqua.registries` means trusting reel-registry, just as using mise means trusting its bundled registry.
 
-Not covered: what an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub
-itself.
+Not covered:
+- What an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub itself.
+- An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
+  pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
 
 ## 10. Known limits and open questions
 
