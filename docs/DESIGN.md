@@ -599,13 +599,23 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
      - COSMIC's programs look for icon folders only once, after they start. If `~/.local/share/icons/hicolor` is new, the
        icons appear only after the next login, and reel says so (tested with COSMIC's icon library, December 2026).
    - **macOS**:
-     - Copy the `.app` to `~/Applications/<Name>.app` with `ditto` (a copy, because Launchpad and Spotlight ignore
-       symlinks). Then touch the bundle so LaunchServices notices it.
+     - Copy the `.app` to `~/Applications/<CFBundleName>.app` with `ditto` (a copy, because Launchpad and Spotlight ignore
+       symlinks). If `CFBundleName` is missing or can't be a file name, the copy keeps the name it has in the archive.
+     - `Info.plist` must have a `CFBundleIdentifier` and a `CFBundleExecutable`, otherwise the app is skipped with an error:
+       without an ID, reel couldn't recognise the app later. The program must be inside the bundle.
+     - The bundle hash covers `Info.plist`, the main program and `_CodeSignature/CodeResources`, which lists the hashes of
+       all other signed files. Hashing every file would be slow for an app that brings its own Chromium.
      - Leave out the link that mise adds in `Contents/MacOS` when a recipe renames the program (SteamInRust:
        `steam-in-rust` → `steam-rs`). A signed bundle may not contain added files, so with the link the signature is invalid.
-     - Upstream signatures are kept as they are. mise downloads over HTTPS without the quarantine flag, so
-       Gatekeeper doesn't prompt for apps installed this way. The doc states this trust trade-off: the registry's
-       scans take the place of notarization.
+       reel removes only links that `CodeResources` doesn't list, and only from its copy.
+     - Afterwards touch the bundle and register it with LaunchServices (`lsregister -f`). Spotlight indexes the app by itself.
+     - Removal first moves the bundle to a hidden folder and then deletes it, so a crash can't leave half an app that reel no
+       longer recognises.
+     - A running app isn't closed for an upgrade. The user has to restart it to get the new version.
+     - An app in `/Applications` is none of reel's business. If the user has the same app there, Spotlight shows both.
+     - macOS may stop a terminal from replacing or deleting apps signed by a developer, until the user allows it under System
+       Settings → Privacy & Security → App Management. reel's error message says so.
+     - reel leaves upstream signatures and the quarantine flag (`com.apple.quarantine`) as they are, see below.
 5. Compare with `~/.local/state/reel/owned.json` (each record: path, the managed folder it is in, sha256 or bundle hash, tool, version, and for an `.app`
    its bundle ID, `CFBundleIdentifier`, and the `CFBundleShortVersionString` of mise's copy):
    - Place missing or outdated files. A file that was changed by hand is overwritten while its app is installed. **Never overwrite a path that isn't in `owned.json`**: print a warning and
@@ -638,10 +648,39 @@ The sync is a full reconciliation, so a missed hook is fixed on the next run or 
 `MISE_INSTALLED_TOOLS` only adds to the inventory. It doesn't say whether a tool was installed globally, so an app that
 only a project uses gets a launcher too, until the next sync.
 
+#### Quarantine and Gatekeeper
+
+Measured on 25 December 2026 on GitHub's arm64 runners with macOS 15.8.3 and 26.7.3 and mise 2026.12.16. Both versions
+decided the same way.
+
+- **mise sets no quarantine flag.** None of its installs had any extended attribute, whether the archive was a zip
+  (disktree), a tar.gz (girard) or a dmg (SteamInRust). `ditto` copies the flag if there is one, so reel's copies have none
+  either.
+- **All three seed apps are signed ad hoc**, without a developer's identity. For comparison, Rectangle 2.0.7 was
+  tested: it has a Developer ID signature and is notarized.
+
+| App | `spctl --assess` | Opened without the flag | Opened with the flag set by hand |
+|---|---|---|---|
+| Developer ID, notarized | accepted | starts | asks "Are you sure you want to open it?" |
+| Ad hoc | rejected | starts | "Not Opened": the dialog offers only Done and Move to Trash |
+| Ad hoc, with mise's link in the bundle | rejected, "a sealed resource is missing or invalid" | starts | macOS 26: "is damaged and can't be opened" |
+
+- **So Gatekeeper doesn't check apps installed this way**, not even one with an invalid signature. That is the trade-off of
+  this design: the registry's scans and mise's checksums take the place of notarization, and an app starts even if
+  `spctl` rejects it.
+- **reel never removes the flag.** If an app has one, something else put it there, and macOS should then ask the user.
+- The runners had System Integrity Protection switched off. Whether a normal Mac behaves the same is checked by hand with
+  disktree.
+- Not measured: an app signed with a Developer ID but not notarized, the App Management permission, and privacy permissions such
+  as Full Disk Access. macOS ties those to the signature, and an ad-hoc signature changes with every version, so users
+  probably have to grant them again after an upgrade.
+
 ### 8.3 Implementation
 - Rust 2024, single binary. Crates: `clap`, `serde`, `serde_json`, `toml`, `toml_edit`, `reqwest` (rustls, blocking),
-  `sha2`, `anyhow`, `fs4` (lock), `tempfile`, `semver`, `serde-saphyr` (YAML), `plist` (macOS, reading `CFBundleName`).
+  `sha2`, `anyhow`, `fs4` (lock), `tempfile`, `semver`, `serde-saphyr` (YAML), `plist` (reading `Info.plist` on macOS).
 - `~/.cache`, `~/.local/state` and `~/.config` are used on macOS too (or the XDG variables), so not the `directories` crate.
+- `ci.yml` runs the tests on Ubuntu and on two macOS versions (arm64). On macOS it also installs, starts and removes disktree with the
+  real mise and reel-registry (`tests/macos-e2e.sh`).
 - `REEL_REGISTRY` (a URL or a local path) replaces the registry, for tests.
 - No network access except fetching `registry.yaml`, the sidecars and the files they name. No script execution. Paths are canonicalized and confined.
 - Released by this repo's GitHub Actions for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, with `SHA256SUMS` and build provenance attestations, and listed in reel-registry as
@@ -681,7 +720,7 @@ Not covered:
 - **`latest` lags** behind upstream by the length of the scan pipeline (target under an hour).
 - **mise doesn't verify the attestations of gap builds.** It ignores `github_artifact_attestations.repository` (§6), so on the
   client only the checksum protects them. Fixing that needs a change in mise.
-- **Hooks during `mise prune`**: the global `postuninstall` hook fires on prune (tested on Linux with mise 2026.12.16). The
+- **Hooks during `mise prune`**: the global `postuninstall` hook fires on prune (tested on Linux and macOS with mise 2026.12.16). The
   end-to-end tests should keep checking this.
 - **`.dmg` extraction**: aqua uses `hdiutil`, which macOS 27 deprecates (aqua issue #5384, PR #5385 switches to
   `diskutil`). We track it.
