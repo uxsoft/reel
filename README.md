@@ -17,8 +17,8 @@ mise use -g aqua:reel && reel setup   # helper + mise hooks
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
 
-Status: in development, and not released yet. Launchers and icons work on Linux. On macOS, `reel desktop sync` finds
-the installed apps, but doesn't place any files until the macOS backend is done. See [docs/DESIGN.md](docs/DESIGN.md).
+Status: in development, and not released yet. Linux and macOS (Apple silicon) both work. See
+[docs/DESIGN.md](docs/DESIGN.md).
 
 ## Development
 

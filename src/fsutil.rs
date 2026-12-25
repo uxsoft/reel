@@ -1,7 +1,7 @@
 use std::{
     fs::{self, Permissions},
     io::Write,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
 };
 
@@ -9,10 +9,17 @@ use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
 pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    hex(&Sha256::digest(bytes))
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whether both paths lead to the same thing on the disk. Links aren't followed.
+pub fn is_same(a: &Path, b: &Path) -> bool {
+    let id = |path: &Path| path.symlink_metadata().map(|m| (m.dev(), m.ino())).ok();
+    id(a).is_some() && id(a) == id(b)
 }
 
 /// Writes through a temp file in the same folder and a rename. An existing symlink at `path` is

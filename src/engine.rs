@@ -156,6 +156,35 @@ pub fn plan(
     plan
 }
 
+/// The disk of a Mac usually ignores case, so `disktree.app` and `Disktree.app` are one app there.
+/// Gives an owned bundle the spelling that is wanted now, so that [`plan`] sees a replacement.
+/// `is_same` tells whether two paths lead to the same thing on the disk.
+pub fn follow_spelling(
+    owned: &mut [Entry],
+    desired: &[Artifact],
+    is_same: impl Fn(&Path, &Path) -> bool,
+) {
+    let mut taken: BTreeSet<PathBuf> = owned.iter().map(|e| e.path.clone()).collect();
+    for entry in owned.iter_mut().filter(|e| e.kind == Kind::Bundle) {
+        if desired.iter().any(|a| a.path == entry.path) {
+            continue;
+        }
+        let new = desired
+            .iter()
+            .filter(|a| {
+                matches!(a.content, Content::Bundle { .. })
+                    && a.path.parent() == entry.path.parent()
+                    && !taken.contains(&a.path)
+                    && is_same(&a.path, &entry.path)
+            })
+            .min_by_key(|a| a.package != entry.package);
+        if let Some(new) = new {
+            entry.path.clone_from(&new.path);
+            taken.insert(new.path.clone());
+        }
+    }
+}
+
 /// Gives every path to one package: to its current owner, or else to the first by name.
 fn settle_claims(
     owned: &BTreeMap<&Path, &Entry>,
@@ -299,7 +328,6 @@ pub fn is_newer(on_disk: Option<&str>, source: Option<&str>) -> bool {
 pub struct Report {
     pub placed: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
-    pub notes: Vec<String>,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
 }
@@ -312,16 +340,13 @@ impl Report {
         for path in &self.placed {
             println!("reel: wrote {}", path.display());
         }
-        for note in &self.notes {
-            println!("reel: {note}");
-        }
         for warning in &self.warnings {
             eprintln!("reel: warning: {warning}");
         }
         for error in &self.errors {
             eprintln!("reel: error: {error}");
         }
-        let quiet = self.notes.is_empty() && self.warnings.is_empty() && self.errors.is_empty();
+        let quiet = self.warnings.is_empty() && self.errors.is_empty();
         if quiet && self.placed.is_empty() && self.removed.is_empty() {
             println!("reel: everything is up to date");
         }
@@ -417,7 +442,7 @@ pub fn apply(
     save(&entries)?;
 
     if !report.placed.is_empty() || !report.removed.is_empty() {
-        report.warnings.extend(platform.after_sync());
+        report.warnings.extend(platform.after_sync(&report.placed));
     }
     Ok(report)
 }
@@ -733,6 +758,67 @@ mod tests {
         assert_eq!(
             run(&owned, &[], &gone, on_disk(x, "2.0")),
             (vec![Op::Remove(owned[0].clone())], 0)
+        );
+    }
+
+    #[test]
+    fn a_new_spelling_is_a_replacement() {
+        let bundle = |name: &str, package: &str, hash: &str| Artifact {
+            content: Content::Bundle {
+                source: "/i".into(),
+                hash: hash.into(),
+                bundle_id: Some("x".into()),
+                version: None,
+            },
+            ..artifact(&format!("/m/{name}"), package, "")
+        };
+        let old = bundle("disktree.app", "o/x", "old");
+        let new = bundle("Disktree.app", "o/x", "new");
+        let ignores_case = |a: &Path, b: &Path| {
+            a.to_str().unwrap().to_lowercase() == b.to_str().unwrap().to_lowercase()
+        };
+        let follow = |desired: &[Artifact], is_same: &dyn Fn(&Path, &Path) -> bool| {
+            let mut owned = [old.entry()];
+            follow_spelling(&mut owned, desired, is_same);
+            owned
+        };
+
+        let owned = follow(std::slice::from_ref(&new), &ignores_case);
+        let disk = OnDisk::Bundle(BundleInfo {
+            hash: "old".into(),
+            bundle_id: Some("x".into()),
+            version: None,
+        });
+        assert_eq!(
+            run(
+                &owned,
+                std::slice::from_ref(&new),
+                &installed(&["o/x"]),
+                disk
+            ),
+            (
+                vec![Op::Place {
+                    artifact: new.clone(),
+                    new: false
+                }],
+                0
+            )
+        );
+        // Two different apps on a disk that respects case.
+        assert_eq!(
+            follow(std::slice::from_ref(&new), &|_, _| false)[0].path,
+            old.path
+        );
+        // The old spelling is still wanted.
+        assert_eq!(
+            follow(&[new.clone(), old.clone()], &ignores_case)[0].path,
+            old.path
+        );
+        // The app's own package comes first.
+        let other = bundle("DISKTREE.app", "o/a", "other");
+        assert_eq!(
+            follow(&[other, new.clone()], &ignores_case)[0].path,
+            new.path
         );
     }
 

@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 
 use crate::{
     engine::{self, Installed, Report},
+    fsutil,
     mise::Inventory,
     platform::Platform,
     registry::Registry,
@@ -22,7 +23,7 @@ pub fn sync(
     inventory: impl FnOnce() -> Result<Inventory>,
 ) -> Result<Report> {
     let _lock = store.lock()?;
-    let owned = store.load()?;
+    let mut owned = store.load()?;
     let Inventory { tools, incomplete } = inventory()?;
 
     let mut installed = Installed {
@@ -30,10 +31,9 @@ pub fn sync(
         incomplete,
         ..Installed::default()
     };
-    let mut warnings = Vec::new();
+    let mut warnings = platform.clean_up(&owned);
     let mut errors = Vec::new();
     let mut desired = Vec::new();
-    let mut names = Vec::new();
 
     let mut resolved = Vec::new();
     if tools.iter().any(|tool| tool.name.starts_with("aqua:")) {
@@ -60,9 +60,6 @@ pub fn sync(
             let app = Sidecar::parse(&text)
                 .context("invalid reel.toml")?
                 .resolve(&item.tool, &item.package, registry, platform.os(), ARCH)?;
-            if !platform.supported() {
-                return Ok(Some(Vec::new()));
-            }
             anyhow::Ok(Some(platform.artifacts(&app, &mut warnings)?))
         };
         let result = artifacts();
@@ -70,7 +67,6 @@ pub fn sync(
             Ok(Some(artifacts)) => {
                 desired.extend(artifacts);
                 installed.resolved.insert(package);
-                names.push(item.tool.name);
             }
             // Not a desktop app, for example reel itself.
             Ok(None) => {}
@@ -82,24 +78,11 @@ pub fn sync(
     }
     warnings.extend(registry.take_warnings());
 
-    let mut report = if platform.supported() {
-        let plan = engine::plan(&owned, desired, &installed, |path| {
-            engine::inspect(platform, path)
-        });
-        engine::apply(store, platform, owned, plan)?
-    } else {
-        let names = if names.is_empty() {
-            "none".to_owned()
-        } else {
-            names.join(", ")
-        };
-        Report {
-            notes: vec![format!(
-                "desktop integration isn't available on this platform yet, so nothing was changed (installed apps: {names})"
-            )],
-            ..Report::default()
-        }
-    };
+    engine::follow_spelling(&mut owned, &desired, fsutil::is_same);
+    let plan = engine::plan(&owned, desired, &installed, |path| {
+        engine::inspect(platform, path)
+    });
+    let mut report = engine::apply(store, platform, owned, plan)?;
     report.warnings.splice(0..0, warnings);
     report.errors.splice(0..0, errors);
     Ok(report)
@@ -448,6 +431,60 @@ mod tests {
         let two = world.install("aqua:two", "1.0");
         assert_quiet(&world.sync(&[two]));
         assert_eq!(world.read("two.app/version").unwrap(), "1.0");
+    }
+
+    #[test]
+    fn leftovers_of_interrupted_syncs() {
+        let world = World::new(Os::Macos);
+        let one = world.install("aqua:one", "1.0");
+        let tools = std::slice::from_ref(&one);
+        world.sync(tools);
+        let root = &world.platform.root;
+        let names = || {
+            let entries = fs::read_dir(root).unwrap();
+            let mut names: Vec<_> = entries
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+
+        // During a copy, during a removal, and after a replacement.
+        write_bundle(&root.join(".reel-a/new"), "one", "1.0");
+        write_bundle(&root.join(".reel-b/removed"), "two", "1.0");
+        write_bundle(&root.join(".reel-c/old/one.app"), "one", "0.9");
+        fs::create_dir(root.join(".reel-d")).unwrap();
+        assert_quiet(&world.sync(tools));
+        assert_eq!(names(), ["one.app"]);
+
+        // Between the two renames, the previous app is only in the temporary folder.
+        fs::create_dir_all(root.join(".reel-a/old")).unwrap();
+        fs::rename(root.join("one.app"), root.join(".reel-a/old/one.app")).unwrap();
+        let report = world.sync(tools);
+        assert_quiet(&report);
+        assert!(report.placed.is_empty(), "it wasn't put back");
+        assert_eq!(names(), ["one.app"]);
+        // Its tool can be gone by then.
+        fs::create_dir_all(root.join(".reel-a/old")).unwrap();
+        fs::rename(root.join("one.app"), root.join(".reel-a/old/one.app")).unwrap();
+        assert_eq!(world.sync(&[]).removed.len(), 1);
+        assert!(names().is_empty());
+
+        // Never delete the previous app if something else has its place, or anything unknown.
+        world.sync(tools);
+        write_bundle(&root.join(".reel-a/old/one.app"), "one", "2.0");
+        fs::remove_dir_all(root.join("one.app")).unwrap();
+        write_bundle(&root.join("one.app"), "foreign", "1.0");
+        world.write("desktop/.reel-b/notes", "mine");
+        world.write("desktop/.reel-file", "mine");
+        let warnings = world.sync(tools).warnings;
+        assert_eq!(
+            warnings.iter().filter(|w| w.contains("keeping")).count(),
+            2,
+            "{warnings:?}"
+        );
+        assert_eq!(names(), [".reel-a", ".reel-b", ".reel-file", "one.app"]);
+        assert_eq!(world.read(".reel-a/old/one.app/version").unwrap(), "2.0");
     }
 
     #[test]
