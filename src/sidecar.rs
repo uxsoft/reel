@@ -153,7 +153,7 @@ impl Icon {
 }
 
 /// `NxN`, without leading zeros.
-fn is_pixel_size(size: &str) -> bool {
+pub(crate) fn is_pixel_size(size: &str) -> bool {
     let number =
         |n: &str| !n.is_empty() && !n.starts_with('0') && n.chars().all(|c| c.is_ascii_digit());
     size.split_once('x')
@@ -269,6 +269,8 @@ pub struct DesktopEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconFile {
     pub source: PathBuf,
+    /// The path in reel.toml. `source` can have another extension, if this is a symlink.
+    pub named: PathBuf,
     /// `scalable` or `NxN`
     pub size: String,
     /// Without an extension.
@@ -335,6 +337,12 @@ impl Resolver<'_> {
         let icon = |icon: &Icon| {
             Ok(IconFile {
                 source: self.either(icon.src.as_ref(), icon.registry_file.as_ref())?,
+                named: icon
+                    .src
+                    .as_ref()
+                    .or(icon.registry_file.as_ref())
+                    .context("no source file")?
+                    .into(),
                 size: icon.size.clone(),
                 name: icon.name.clone(),
             })

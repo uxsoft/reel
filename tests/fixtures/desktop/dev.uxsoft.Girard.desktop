@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Girard
+Comment=Run coding agents side by side
+Exec=girard
+Icon=dev.uxsoft.Girard
+StartupWMClass=dev.uxsoft.Girard
+Terminal=false
+Categories=Development;

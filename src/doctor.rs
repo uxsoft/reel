@@ -257,6 +257,7 @@ mod tests {
     fn entries() {
         let entry = Entry {
             path: "/a/X.app".into(),
+            root: None,
             kind: Kind::Bundle,
             hash: "hash 5.0".into(),
             package: "o/x".into(),

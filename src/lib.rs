@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod confine;
+pub mod desktop_file;
 pub mod doctor;
 pub mod engine;
 pub mod fsutil;

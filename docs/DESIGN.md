@@ -21,7 +21,7 @@ lockfile, and removal.
 **Goals**
 - Declarative installs. Adding an app to the config installs it. Removing it and running `mise prune` uninstalls
   it, including its launcher and icons.
-- Desktop apps with icons on Ubuntu, Arch and macOS. Targets: `linux-x64` and `macos-arm64`.
+- Desktop apps with icons on Ubuntu, Pop!_OS, Arch (GNOME, KDE and COSMIC) and macOS. Targets: `linux-x64` and `macos-arm64`.
 - Building as little as possible. We use upstream release files whenever they exist, and build only the missing
   platforms.
 - Security: integrity and provenance checks on the client, malware and vulnerability scanning in the registry, and
@@ -373,9 +373,9 @@ app = "SteamInRust.app"
 | `linux.desktop.file` | Path in the install dir of a ready `.desktop` file. |
 | `linux.desktop.template` + `substitute` | Path in the install dir of a template with `@KEY@` placeholders. |
 | `linux.desktop.registry_file` | A file in the registry next to the sidecar. |
-| `linux.desktop.exec` | Overrides the program path in `Exec`/`TryExec` (arguments such as `%f` are kept). |
+| `linux.desktop.exec` | Overrides the program path in every `Exec`/`TryExec` (arguments such as `%f` are kept). The program in `Exec` must have the same file name: a wrapper such as `sh -c` or `gamemoderun`, or another program, is an error. For those, use `registry_file` with the right `Exec`. Needed unless the file already names an absolute path in the install dir. |
 | `linux.icons[]` | `{src \| registry_file, size, name}`. `size` is `scalable` or `NxN`. |
-| `linux.icon_tree` | A hicolor-style tree to copy as is. |
+| `linux.icon_tree` | A hicolor-style tree. reel copies its app icons, `<size>/apps/*.{png,svg,xpm}`, and skips everything else, such as `index.theme`. An icon in `linux.icons` wins over one of the same name and size in the tree, whatever its format. |
 | `macos.app` | Path in the install dir of the `.app` bundle. |
 | `scan.version_args` | Arguments that make the program print something and exit with 0 without opening a window, e.g. `["--version"]`. The smoke test starts the program with them (§7.2). The reel helper ignores `[scan]`. |
 | `watch.prerelease` | `true` lets the release watcher propose upstream pre-releases (§7.1). The reel helper ignores `[watch]`. |
@@ -584,11 +584,20 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
    - **Linux**:
      - Write `~/.local/share/applications/<app_id>.desktop`, with `Exec`/`TryExec` rewritten to absolute paths
        inside the mise install dir, `X-Reel-Managed=<owner>/<repo>` (the package, whatever name mise uses), and `X-Reel-Version=<v>`. The file is
-       checked with `desktop-file-validate` when it is available.
+       checked with `desktop-file-validate` when it is available. An error there is only a warning, because the registry's
+       CI already blocks invalid files and an old validator may not know newer keys.
+     - The program in `Exec` and `TryExec` has to be an executable file in the install dir, otherwise the app is skipped
+       with an error. This also covers `[Desktop Action *]` groups. A leading `env NAME=value` is kept.
+     - `DBusActivatable` is dropped. reel installs no D-Bus service files, so such a launcher would do nothing.
      - Icons go to `~/.local/share/icons/hicolor/<size>/apps/<name>.<ext>`.
-     - Afterwards run `update-desktop-database ~/.local/share/applications` and
-       `gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor` if they exist. Failures there only produce a
-       warning.
+     - Afterwards run `update-desktop-database ~/.local/share/applications` and, only if the folder already has an
+       `icon-theme.cache`, `gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor`. Missing tools are fine, and
+       failures only produce a warning. reel never creates that cache, because GTK would then miss icons that other
+       programs add without updating it. reel also updates the modification time of the `hicolor` folder, so desktops notice new icons without
+       the cache tool.
+     - Icons are placed before launchers, because COSMIC remembers for a few seconds that an icon wasn't found.
+     - COSMIC's programs look for icon folders only once, after they start. If `~/.local/share/icons/hicolor` is new, the
+       icons appear only after the next login, and reel says so (tested with COSMIC's icon library, December 2026).
    - **macOS**:
      - Copy the `.app` to `~/Applications/<Name>.app` with `ditto` (a copy, because Launchpad and Spotlight ignore
        symlinks). Then touch the bundle so LaunchServices notices it.
@@ -597,12 +606,14 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
      - Upstream signatures are kept as they are. mise downloads over HTTPS without the quarantine flag, so
        Gatekeeper doesn't prompt for apps installed this way. The doc states this trust trade-off: the registry's
        scans take the place of notarization.
-5. Compare with `~/.local/state/reel/owned.json` (each record: path, sha256 or bundle hash, tool, version, and for an `.app`
+5. Compare with `~/.local/state/reel/owned.json` (each record: path, the managed folder it is in, sha256 or bundle hash, tool, version, and for an `.app`
    its bundle ID, `CFBundleIdentifier`, and the `CFBundleShortVersionString` of mise's copy):
    - Place missing or outdated files. A file that was changed by hand is overwritten while its app is installed. **Never overwrite a path that isn't in `owned.json`**: print a warning and
      skip it.
    - Remove owned files whose tool is no longer installed, or that the current version no longer needs. If the
      file was changed by hand (hash mismatch), keep it and its record, and warn. A reinstall takes it over again.
+   - After a change of `XDG_DATA_HOME`, files move to the new folder. The record names the folder a file was placed in, so
+     reel may still remove it there.
    - If the tool is installed but its registry entry or sidecar can't be read, is invalid or is gone, keep its files and
      warn. Being offline never removes a launcher.
    - A `postinstall` hook doesn't remove files of a tool that is only missing from the list. Another `mise use -g` may be

@@ -41,6 +41,7 @@ mod tests {
         assert!(render(&[]).contains("doesn't manage"));
         let entry = Entry {
             path: "/a/disktree.desktop".into(),
+            root: None,
             kind: Kind::File,
             hash: String::new(),
             package: "tobi/disktree".into(),
