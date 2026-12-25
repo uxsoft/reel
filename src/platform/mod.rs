@@ -1,11 +1,15 @@
 //! What differs between Linux and macOS. The engine does the rest.
 
 use std::{
-    fs,
+    ffi::OsStr,
+    fs::{self, File},
+    io::ErrorKind,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::SystemTime,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::{
     doctor::Check,
@@ -16,7 +20,7 @@ use crate::{
 };
 
 mod linux;
-mod stub;
+mod macos;
 #[cfg(test)]
 pub mod testing;
 
@@ -102,11 +106,6 @@ pub struct BundleInfo {
 pub trait Platform {
     fn os(&self) -> Os;
 
-    /// `false` for the stub. `reel desktop sync` then changes nothing.
-    fn supported(&self) -> bool {
-        true
-    }
-
     /// The folders reel may place files in. They are filled in this order. Files can be removed
     /// from the folder they were placed in, too, even if it isn't one of these any more.
     fn managed_roots(&self) -> Vec<PathBuf>;
@@ -125,8 +124,9 @@ pub trait Platform {
 
     fn remove_bundle(&self, path: &Path) -> Result<()>;
 
-    /// Runs after a sync that changed something, for example to refresh caches. Returns warnings.
-    fn after_sync(&self) -> Vec<String>;
+    /// Runs after a sync that changed something, for example to refresh caches. `placed` holds
+    /// the new and the replaced files and bundles. Returns warnings.
+    fn after_sync(&self, placed: &[PathBuf]) -> Vec<String>;
 
     /// Additional checks for `reel doctor`.
     fn doctor(&self) -> Vec<Check>;
@@ -162,13 +162,37 @@ pub fn replace_folder(
     Ok(())
 }
 
-/// The backend for this computer. The macOS one plugs in here.
+fn touch(dir: &Path) -> Result<()> {
+    File::open(dir)
+        .and_then(|dir| dir.set_modified(SystemTime::now()))
+        .with_context(|| format!("cannot update the time of {}", dir.display()))
+}
+
+/// `false` if the tool isn't installed. An error if it fails.
+fn run_tool(tool: &str, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<bool> {
+    let output = match Command::new(tool).args(args).stdin(Stdio::null()).output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context(format!("cannot run {tool}")),
+    };
+    if !output.status.success() {
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        bail!("{tool} failed ({}): {}", output.status, text.trim());
+    }
+    Ok(true)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+compile_error!("reel supports only Linux and macOS");
+
+/// The backend for this computer.
 pub fn current(paths: &Paths) -> Box<dyn Platform> {
     // Not `#[cfg]`, so that both always compile.
     if cfg!(target_os = "linux") {
         Box::new(linux::Linux::new(paths.data_home.clone()))
     } else {
-        Box::new(stub::Stub)
+        Box::new(macos::Macos::new(&paths.home))
     }
 }
 

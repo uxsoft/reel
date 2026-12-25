@@ -104,7 +104,7 @@ impl Platform for TestPlatform {
         Ok(fs::remove_dir_all(path)?)
     }
 
-    fn after_sync(&self) -> Vec<String> {
+    fn after_sync(&self, _: &[PathBuf]) -> Vec<String> {
         self.refreshed.set(self.refreshed.get() + 1);
         Vec::new()
     }

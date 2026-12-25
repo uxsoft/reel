@@ -33,7 +33,6 @@ pub fn sync(
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
     let mut desired = Vec::new();
-    let mut names = Vec::new();
 
     let mut resolved = Vec::new();
     if tools.iter().any(|tool| tool.name.starts_with("aqua:")) {
@@ -60,9 +59,6 @@ pub fn sync(
             let app = Sidecar::parse(&text)
                 .context("invalid reel.toml")?
                 .resolve(&item.tool, &item.package, registry, platform.os(), ARCH)?;
-            if !platform.supported() {
-                return Ok(Some(Vec::new()));
-            }
             anyhow::Ok(Some(platform.artifacts(&app, &mut warnings)?))
         };
         let result = artifacts();
@@ -70,7 +66,6 @@ pub fn sync(
             Ok(Some(artifacts)) => {
                 desired.extend(artifacts);
                 installed.resolved.insert(package);
-                names.push(item.tool.name);
             }
             // Not a desktop app, for example reel itself.
             Ok(None) => {}
@@ -82,24 +77,10 @@ pub fn sync(
     }
     warnings.extend(registry.take_warnings());
 
-    let mut report = if platform.supported() {
-        let plan = engine::plan(&owned, desired, &installed, |path| {
-            engine::inspect(platform, path)
-        });
-        engine::apply(store, platform, owned, plan)?
-    } else {
-        let names = if names.is_empty() {
-            "none".to_owned()
-        } else {
-            names.join(", ")
-        };
-        Report {
-            notes: vec![format!(
-                "desktop integration isn't available on this platform yet, so nothing was changed (installed apps: {names})"
-            )],
-            ..Report::default()
-        }
-    };
+    let plan = engine::plan(&owned, desired, &installed, |path| {
+        engine::inspect(platform, path)
+    });
+    let mut report = engine::apply(store, platform, owned, plan)?;
     report.warnings.splice(0..0, warnings);
     report.errors.splice(0..0, errors);
     Ok(report)

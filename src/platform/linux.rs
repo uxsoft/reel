@@ -3,16 +3,13 @@
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
-    fs::{self, File},
-    io::ErrorKind,
+    fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::{Artifact, BundleInfo, Content, Platform};
+use super::{Artifact, BundleInfo, Content, Platform, run_tool, touch};
 use crate::{
     confine::TreeFile,
     desktop_file,
@@ -131,7 +128,7 @@ impl Platform for Linux {
         bail!("Linux has no app bundles")
     }
 
-    fn after_sync(&self) -> Vec<String> {
+    fn after_sync(&self, _: &[PathBuf]) -> Vec<String> {
         let mut warnings = Vec::new();
         let mut check = |result: Result<()>| {
             warnings.extend(result.err().map(|error| format!("{error:#}")));
@@ -234,25 +231,9 @@ fn validate(name: &str, text: &str) -> Result<()> {
     run(VALIDATE, [&file])
 }
 
-fn touch(dir: &Path) -> Result<()> {
-    File::open(dir)
-        .and_then(|dir| dir.set_modified(SystemTime::now()))
-        .with_context(|| format!("cannot update the time of {}", dir.display()))
-}
-
 /// Runs a tool of the desktop. It's fine if it isn't installed.
 fn run(tool: &str, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<()> {
-    let output = match Command::new(tool).args(args).stdin(Stdio::null()).output() {
-        Ok(output) => output,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error).context(format!("cannot run {tool}")),
-    };
-    if !output.status.success() {
-        let text = [output.stdout, output.stderr].concat();
-        let text = String::from_utf8_lossy(&text);
-        bail!("{tool} failed ({}): {}", output.status, text.trim());
-    }
-    Ok(())
+    run_tool(tool, args).map(drop)
 }
 
 #[cfg(test)]

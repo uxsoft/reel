@@ -299,7 +299,6 @@ pub fn is_newer(on_disk: Option<&str>, source: Option<&str>) -> bool {
 pub struct Report {
     pub placed: Vec<PathBuf>,
     pub removed: Vec<PathBuf>,
-    pub notes: Vec<String>,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
 }
@@ -312,16 +311,13 @@ impl Report {
         for path in &self.placed {
             println!("reel: wrote {}", path.display());
         }
-        for note in &self.notes {
-            println!("reel: {note}");
-        }
         for warning in &self.warnings {
             eprintln!("reel: warning: {warning}");
         }
         for error in &self.errors {
             eprintln!("reel: error: {error}");
         }
-        let quiet = self.notes.is_empty() && self.warnings.is_empty() && self.errors.is_empty();
+        let quiet = self.warnings.is_empty() && self.errors.is_empty();
         if quiet && self.placed.is_empty() && self.removed.is_empty() {
             println!("reel: everything is up to date");
         }
@@ -417,7 +413,7 @@ pub fn apply(
     save(&entries)?;
 
     if !report.placed.is_empty() || !report.removed.is_empty() {
-        report.warnings.extend(platform.after_sync());
+        report.warnings.extend(platform.after_sync(&report.placed));
     }
     Ok(report)
 }
