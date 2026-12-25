@@ -8,11 +8,14 @@ use std::{
 
 use anyhow::{Context, Result};
 
-use super::{Artifact, BundleInfo, Content, Platform, replace_folder};
+use super::{
+    Artifact, BundleInfo, Content, Platform, clean_up_folder, remove_folder, replace_folder,
+};
 use crate::{
     doctor::Check,
     fsutil,
     sidecar::{App, Os},
+    state::Entry,
 };
 
 pub struct TestPlatform {
@@ -101,7 +104,11 @@ impl Platform for TestPlatform {
     }
 
     fn remove_bundle(&self, path: &Path) -> Result<()> {
-        Ok(fs::remove_dir_all(path)?)
+        remove_folder(path)
+    }
+
+    fn clean_up(&self, owned: &[Entry]) -> Vec<String> {
+        clean_up_folder(&self.root, owned, |path| self.inspect_bundle(path))
     }
 
     fn after_sync(&self, _: &[PathBuf]) -> Vec<String> {

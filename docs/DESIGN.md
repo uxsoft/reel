@@ -600,17 +600,23 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
        icons appear only after the next login, and reel says so (tested with COSMIC's icon library, December 2026).
    - **macOS**:
      - Copy the `.app` to `~/Applications/<CFBundleName>.app` with `ditto` (a copy, because Launchpad and Spotlight ignore
-       symlinks). If `CFBundleName` is missing or can't be a file name, the copy keeps the name it has in the archive.
+       symlinks). If `CFBundleName` is missing or can't be a file name, the copy keeps the name it has in the archive,
+       always with `.app` at the end. If only the capitalisation changes, that is a replacement like any other.
      - `Info.plist` must have a `CFBundleIdentifier` and a `CFBundleExecutable`, otherwise the app is skipped with an error:
        without an ID, reel couldn't recognise the app later. The program must be inside the bundle.
      - The bundle hash covers `Info.plist`, the main program and `_CodeSignature/CodeResources`, which lists the hashes of
-       all other signed files. Hashing every file would be slow for an app that brings its own Chromium.
-     - Leave out the link that mise adds in `Contents/MacOS` when a recipe renames the program (SteamInRust:
+       all other signed files. Hashing every file would be slow for an app that brings its own Chromium. Without `CodeResources`,
+       reel does hash every file.
+     - Leave out the link that mise adds next to a program when a recipe renames it (SteamInRust:
        `steam-in-rust` → `steam-rs`). A signed bundle may not contain added files, so with the link the signature is invalid.
-       reel removes only links that `CodeResources` doesn't list, and only from its copy.
+       reel removes only links to files in the app that `CodeResources` doesn't list, and only from its copy. Apps and
+       frameworks inside the app have their own `CodeResources`, which counts there. The main program always stays.
      - Afterwards touch the bundle and register it with LaunchServices (`lsregister -f`). Spotlight indexes the app by itself.
      - Removal first moves the bundle to a hidden folder and then deletes it, so a crash can't leave half an app that reel no
        longer recognises.
+     - Each sync first deletes the hidden `.reel-*` folders that an interrupted one left in `~/Applications`. If such a
+       folder holds the previous version of an app and nothing is in its place, reel puts it back. If something else is
+       there, reel keeps the folder and warns.
      - A running app isn't closed for an upgrade. The user has to restart it to get the new version.
      - An app in `/Applications` is none of reel's business. If the user has the same app there, Spotlight shows both.
      - macOS may stop a terminal from replacing or deleting apps signed by a developer, until the user allows it under System

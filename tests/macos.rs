@@ -236,6 +236,69 @@ fn upgrade_and_removal() {
 }
 
 #[test]
+fn a_new_capitalisation() {
+    let world = World::new();
+    world.unpack("disktree", "0.11.0");
+    world.installed(&[("disktree", "0.11.0")]);
+    world.sync();
+    let next = world.install_dir("disktree", "0.12.0").join("disktree.app");
+    write_app(&next, "Disktree", "test.disktree", "disktree", "0.12.0");
+    world.installed(&[("disktree", "0.12.0")]);
+    assert_eq!(world.sync(), "");
+    assert_eq!(world.apps(), ["Disktree.app"]);
+    assert_eq!(world.version("Disktree.app"), "0.12.0");
+    let output = world.reel(&["desktop", "sync"]);
+    assert_eq!(output.stdout, "reel: everything is up to date\n");
+    assert_eq!(world.reel(&["list"]).stdout.lines().count(), 2);
+    world.installed(&[]);
+    assert_eq!(world.sync(), "");
+    assert!(world.apps().is_empty());
+}
+
+/// A framework with the usual links, and a tool outside `Contents/MacOS` that mise renames.
+#[test]
+fn links_deep_in_a_signed_app() {
+    let world = World::new();
+    let app = world.unpack("disktree", "0.11.0");
+    let contents = app.join("Contents");
+    let framework = contents.join("Frameworks/F.framework");
+    let version = framework.join("Versions/A");
+    fs::create_dir_all(version.join("Resources")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_reel"), version.join("F")).unwrap();
+    fs::copy(
+        contents.join("Info.plist"),
+        version.join("Resources/Info.plist"),
+    )
+    .unwrap();
+    let info = version.join("Resources/Info.plist");
+    let text = fs::read_to_string(&info).unwrap();
+    let text = text
+        .replace("<string>disktree</string>", "<string>F</string>")
+        .replace("test.disktree", "test.f")
+        .replace("APPL", "FMWK");
+    fs::write(&info, text).unwrap();
+    symlink("A", framework.join("Versions/Current")).unwrap();
+    symlink("Versions/Current/F", framework.join("F")).unwrap();
+    symlink("Versions/Current/Resources", framework.join("Resources")).unwrap();
+    let bin = contents.join("Resources/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("tool"), "tool").unwrap();
+    symlink("tool", bin.join("own")).unwrap();
+    let sign = ["--force", "--deep", "--sign", "-"];
+    assert!(command("/usr/bin/codesign", &sign, &app) && is_signed(&app));
+    symlink("tool", bin.join("mise-name")).unwrap();
+    assert!(!is_signed(&app));
+
+    world.installed(&[("disktree", "0.11.0")]);
+    assert_eq!(world.sync(), "");
+    let copy = world.app("disktree.app").join("Contents");
+    assert!(is_signed(&world.app("disktree.app")));
+    assert!(copy.join("Resources/bin/own").is_symlink());
+    assert!(copy.join("Frameworks/F.framework/F").is_symlink());
+    assert!(!copy.join("Resources/bin/mise-name").is_symlink());
+}
+
+#[test]
 fn foreign_apps_stay() {
     let world = World::new();
     world.unpack("disktree", "0.11.0");

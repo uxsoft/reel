@@ -23,8 +23,14 @@ wait_for() {
   return 1
 }
 
-indexed() { mdfind "kMDItemCFBundleIdentifier == '$ID'" 2>/dev/null | grep -qxF "$APP"; }
-not_indexed() { ! indexed; }
+find_app() { mdfind "kMDItemCFBundleIdentifier == '$ID'" 2>/dev/null; }
+indexed() { find_app | grep -qxF "$APP"; }
+# If Spotlight can't be asked, that doesn't mean that the app is gone.
+not_indexed() {
+  local found
+  found=$(find_app) || return 1
+  ! grep -qxF "$APP" <<<"$found"
+}
 running() { pgrep -f "^$APP/Contents/MacOS/" >/dev/null; }
 
 cd "$HOME"
