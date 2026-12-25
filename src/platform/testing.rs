@@ -76,7 +76,7 @@ impl Platform for TestPlatform {
         }
         Ok(files
             .into_iter()
-            .map(|(name, content)| Artifact::new(app, self.root.join(name), content))
+            .map(|(name, content)| Artifact::new(app, &self.root, name, content))
             .collect())
     }
 

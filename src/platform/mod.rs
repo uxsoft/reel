@@ -15,6 +15,7 @@ use crate::{
     state::{Entry, Kind},
 };
 
+mod linux;
 mod stub;
 #[cfg(test)]
 pub mod testing;
@@ -23,6 +24,8 @@ pub mod testing;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artifact {
     pub path: PathBuf,
+    /// The one of [`Platform::managed_roots`] that `path` is in.
+    pub root: PathBuf,
     pub content: Content,
     /// `owner/repo`
     pub package: String,
@@ -45,9 +48,10 @@ pub enum Content {
 }
 
 impl Artifact {
-    pub fn new(app: &App, path: PathBuf, content: Content) -> Self {
+    pub fn new(app: &App, root: &Path, name: impl AsRef<Path>, content: Content) -> Self {
         Self {
-            path,
+            path: root.join(name),
+            root: root.to_owned(),
             content,
             package: app.package.to_string(),
             tool: app.tool.clone(),
@@ -72,6 +76,7 @@ impl Artifact {
         };
         Entry {
             path: self.path.clone(),
+            root: Some(self.root.clone()),
             kind,
             hash,
             package: self.package.clone(),
@@ -102,7 +107,8 @@ pub trait Platform {
         true
     }
 
-    /// The folders reel may place files in and remove them from.
+    /// The folders reel may place files in. They are filled in this order. Files can be removed
+    /// from the folder they were placed in, too, even if it isn't one of these any more.
     fn managed_roots(&self) -> Vec<PathBuf>;
 
     /// Everything the app should have on this desktop.
@@ -156,9 +162,14 @@ pub fn replace_folder(
     Ok(())
 }
 
-/// The backend for this computer. The Linux and macOS ones plug in here.
-pub fn current(_paths: &Paths) -> Box<dyn Platform> {
-    Box::new(stub::Stub)
+/// The backend for this computer. The macOS one plugs in here.
+pub fn current(paths: &Paths) -> Box<dyn Platform> {
+    // Not `#[cfg]`, so that both always compile.
+    if cfg!(target_os = "linux") {
+        Box::new(linux::Linux::new(paths.data_home.clone()))
+    } else {
+        Box::new(stub::Stub)
+    }
 }
 
 #[cfg(test)]

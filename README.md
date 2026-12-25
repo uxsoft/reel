@@ -1,7 +1,7 @@
 # reel
 
 Install desktop apps from GitHub by listing them in your mise config. Launchers and icons appear on Linux
-(Ubuntu, Arch) and macOS, and they go away again when you remove the app.
+(Ubuntu, Pop!_OS, Arch) and macOS, and they go away again when you remove the app.
 
 reel doesn't install anything itself. [mise](https://mise.jdx.dev) does the downloading, verification, versioning and
 removal (`mise prune`), through its `aqua:` backend. reel adds two things:
@@ -17,8 +17,8 @@ mise use -g aqua:reel && reel setup   # helper + mise hooks
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
 
-Status: in development. `reel setup`, `reel doctor` and `reel list` work. `reel desktop sync` finds the installed apps, but
-doesn't place any files until the Linux and macOS backends are done. See [docs/DESIGN.md](docs/DESIGN.md).
+Status: in development, and not released yet. Launchers and icons work on Linux. On macOS, `reel desktop sync` finds
+the installed apps, but doesn't place any files until the macOS backend is done. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Development
 

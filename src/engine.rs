@@ -393,6 +393,7 @@ pub fn apply(
             Err(error) => report.errors.push(format!("{error:#}")),
         }
     }
+    place.sort_by_key(|(artifact, _)| roots.iter().position(|r| artifact.path.starts_with(r)));
     for (artifact, new) in place {
         let result = match &artifact.content {
             Content::File(bytes) => fsutil::write_atomic(&artifact.path, bytes, 0o644, !new),
@@ -432,7 +433,8 @@ fn check_managed(roots: &[PathBuf], path: &Path) -> Result<()> {
 }
 
 fn remove_entry(platform: &dyn Platform, roots: &[PathBuf], entry: &Entry) -> Result<()> {
-    check_managed(roots, &entry.path)?;
+    let roots: Vec<_> = roots.iter().chain(&entry.root).cloned().collect();
+    check_managed(&roots, &entry.path)?;
     match entry.kind {
         Kind::File => fs::remove_file(&entry.path).map_err(Into::into),
         Kind::Bundle => platform.remove_bundle(&entry.path),
@@ -447,6 +449,7 @@ mod tests {
     fn artifact(path: &str, package: &str, text: &str) -> Artifact {
         Artifact {
             path: path.into(),
+            root: "/m".into(),
             content: Content::File(text.into()),
             package: package.into(),
             tool: format!("aqua:{package}"),
@@ -616,6 +619,7 @@ mod tests {
     fn bundles() {
         let bundle = |version: &str| Artifact {
             path: "/m/X.app".into(),
+            root: "/m".into(),
             content: Content::Bundle {
                 source: "/i/X.app".into(),
                 hash: format!("hash {version}"),

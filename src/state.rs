@@ -24,6 +24,10 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub path: PathBuf,
+    /// The managed folder `path` was placed in. It can differ from today's, for example after a
+    /// change of `XDG_DATA_HOME`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<PathBuf>,
     pub kind: Kind,
     /// The sha256 of a file, or the platform's hash of a bundle.
     pub hash: String,
@@ -162,6 +166,7 @@ mod tests {
 
         let entry = |path: &str, bundle_id: Option<&str>| Entry {
             path: path.into(),
+            root: bundle_id.map(|_| "/".into()),
             kind: Kind::File,
             hash: "00".into(),
             package: "o/r".into(),
