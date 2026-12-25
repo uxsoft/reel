@@ -6,7 +6,8 @@ reel lets you install third-party desktop apps from GitHub the way mise installs
 file, and launchers and icons appear and disappear with them. We write two things ourselves:
 
 1. **`uxsoft/reel-registry`**: an aqua registry with one recipe per app. Its CI scans every upstream
-   version before mise can install it, and builds the platforms upstream doesn't ship.
+   version before mise can install it (except the first one in a new recipe, §7.3), and builds the platforms upstream
+   doesn't ship.
 2. **`reel`**: a small Rust helper (this repo). A global mise hook calls it after every install and uninstall. It creates or
    removes the desktop integration: `.desktop` files and icons on Linux, and the `.app` in `~/Applications` on macOS.
 
@@ -24,7 +25,7 @@ lockfile, and removal.
 - Building as little as possible. We use upstream release files whenever they exist, and build only the missing
   platforms.
 - Security: integrity and provenance checks on the client, malware and vulnerability scanning in the registry, and
-  an allow-list so only scanned versions can be installed.
+  an allow-list so only approved versions can be installed.
 - Per-user installs, with no sudo.
 
 **Non-goals**
@@ -153,7 +154,7 @@ uxsoft/reel-registry
 │   ├── lib.sh                              # shared helpers
 │   └── madonchik123/SteamInRust/build.sh   # gap build: linux-x64 (plus patches/, if upstream needs them)
 ├── candidates/<owner>/<repo>/<version>.json  # a version being checked, added by watch.yml's PR (§7.1)
-├── scans/<owner>/<repo>/<version>.json     # scan records, one per approved version (§7.2)
+├── scans/<owner>/<repo>/<version>.json     # scan records of approved versions (§7.2), except the first in a new recipe (§7.3)
 ├── schema/                           # JSON Schemas: reel.toml, candidates/, scans/, build.json (and samples that test them)
 ├── policy/                           # conftest policies for lint: aqua's, plus reel's aliases and allow-list
 │                                     # yara-ignore.txt: YARA rules with known false positives
@@ -403,15 +404,20 @@ A gap build is our own build of a platform that upstream doesn't ship.
   5. Publish to the reel-registry release `<repo>-v<version>` (for example `SteamInRust-v0.24.1`), with a `build.json`
      that names the upstream `commit` and the sha256 of every archive (`schema/build.schema.json`).
 - **Changing a release.** These rules keep a scan from passing on one archive while users get another. Whether a version is
-  approved is read from `main`:
+  approved or yanked is read from `main`. The first row that matches applies:
 
-  | The release | What the build does |
+  | The version and its release | What the build does |
   |---|---|
-  | holds a complete build of this commit | nothing |
-  | doesn't exist | fills a draft, then publishes it, so nobody sees half a release. Also for an approved version. |
-  | is incomplete or from another commit (upstream moved the tag) | deletes `build.json` first, replaces the archives, uploads the new `build.json` last |
-  | the same, but the version is approved | fails and changes nothing |
-  | is for a yanked version | fails and changes nothing |
+  | The version is yanked | fails and changes nothing |
+  | The release holds a complete build of this commit | nothing |
+  | Approved, and the release is incomplete or from another commit | fails and changes nothing |
+  | Approved, and there is no release | publishes only if every archive has the sha256 in `scans/<owner>/<repo>/<version>.json`, otherwise fails |
+  | Not approved, and there is no release | fills a draft, then publishes it, so nobody sees half a release |
+  | Not approved, and the release is incomplete or from another commit (upstream moved the tag) | deletes `build.json` first, replaces the archives, uploads the new `build.json` last |
+
+  An approved version is installable at once, so nothing may reach its release that wasn't scanned. Without a passed scan
+  record of the same commit, the build stops before it compiles anything. Most builds aren't reproducible, so rebuilding a
+  deleted release usually fails too. The way out is to approve a newer version.
 
   Before it publishes, a build from a candidate also checks that its commit is still the head of the PR branch, so an older
   run can't overwrite a newer one.
@@ -480,7 +486,7 @@ marks every run as failed until the recipe changes.
 - **Starting the checks.** The watcher uses `GITHUB_TOKEN`. GitHub holds `pull_request` runs on such PRs until a
   maintainer approves them (`action_required`), and they can be ignored. The watcher therefore starts `lint.yml`,
   `scan.yml` and, if `gap_platforms` isn't empty, `build.yml` with `workflow_dispatch` on the PR branch, once per head
-  commit. It passes them one input, `candidate` (the path of the JSON file).
+  commit. It passes `scan.yml` and `build.yml` one input, `candidate` (the path of the JSON file). `lint.yml` takes none.
 - **Scan and approve use the right gap build.** Build and scan start at the same time, and after a tag move the release
   of the previous build already exists. So scan waits until the release's `build.json` (§6) names the candidate's
   `commit`, checks every archive against its digests, and records those digests. `approve.yml` merges only if the
@@ -513,7 +519,16 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   glibc version (Linux) or the code signature (macOS). `reel desktop sync` isn't part of it: the end-to-end tests cover it.
   The signature is checked on a copy of the `.app` without the link that mise adds when a recipe renames the program (§8.2).
 - **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
-  the app can't change. Only one job sees the VirusTotal key, and only `approve.yml` can write to the repository.
+  the app can't change. Only one job sees the VirusTotal key, and no job in `scan.yml` can change code, PRs or releases.
+  Its last job may start workflows, which it needs to start `approve.yml`.
+- **Who can write.** An audit has to cover four workflows, all with `contents: write`:
+
+  | Workflow | Writes |
+  |---|---|
+  | `approve.yml` | commits the approval to the PR branch and merges it into `main`, labels and comments |
+  | `build.yml`, only its publish job | the gap build releases that users download, and their attestations (`id-token`, `attestations`) |
+  | `watch.yml` | `watch/**` branches and their PRs |
+  | `yank.yml` | pushes straight to `main` |
 - **Approving.** `approve.yml` runs `main`'s code and doesn't trust the record's own verdict: it works it out again from the
   checks and the recipe. It then checks that the PR is open and still at the scanned commit, that it changes only the
   candidate file, that `lint.yml` passed, and that the tag, the upstream files and the gap release are unchanged. It
@@ -530,7 +545,11 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 
 ### 7.3 Other rules
 
-- **New recipes** arrive as normal PRs, run the same checks, and need a maintainer to merge them.
+- **New recipes** arrive as normal PRs, and a maintainer merges them. Only `lint.yml` runs on such a PR: `scan.yml` needs a
+  candidate file, and `approve.yml` refuses a PR that changes anything else. So **the first version in a new recipe isn't
+  scanned.** It relies on the maintainer's review and has no scan record. Every later version goes through the scan. The
+  three seed apps started this way. A platform that needs a gap build only becomes available with the first scanned
+  version, because an approved version without a scan record isn't built (§6).
 - **Yanking**: `yank.yml` (inputs `app`, `version`, `reason`), or a PR by a maintainer, removes the tag from the list and
   adds a `Version == "vX"` override with an error message (§5.1). The workflow pushes straight to `main` and writes the
   reason to the scan record. `mise upgrade` then moves users off the version, and the error tells anyone who pinned it.
@@ -545,7 +564,7 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 |---|---|
 | `reel desktop sync` | Brings the desktop integration in line with what mise has installed. Safe to run any number of times. The hooks call it. |
 | `reel setup` | Adds `aqua.registries` + hooks to the global mise config (`toml_edit`). Does nothing if they're already there. |
-| `reel doctor` | Checks: registry configured, hooks present, config trusted (`mise trust --show`), `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
+| `reel doctor` | Checks: registry configured, hooks present, config trusted (`mise trust --show`), `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
 | `reel list` | Lists the desktop entries and apps reel manages, and which tool each belongs to. |
 
 ### 8.2 `reel desktop sync` algorithm
@@ -575,11 +594,19 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
      - Upstream signatures are kept as they are. mise downloads over HTTPS without the quarantine flag, so
        Gatekeeper doesn't prompt for apps installed this way. The doc states this trust trade-off: the registry's
        scans take the place of notarization.
-5. Compare with `~/.local/state/reel/owned.json` (each record: path, sha256 or bundle hash, tool, version):
+5. Compare with `~/.local/state/reel/owned.json` (each record: path, sha256 or bundle hash, tool, version, and for an `.app`
+   its bundle ID, `CFBundleIdentifier`):
    - Place missing or outdated files. **Never overwrite a path that isn't in `owned.json`**: print a warning and
      skip it.
    - Remove owned files whose tool is no longer installed, or that the current version no longer needs. If the
      file was changed by hand (hash mismatch), keep it and warn.
+   - An owned `.app` whose hash doesn't match may have updated itself (§9), so for bundles the bundle ID decides, not the
+     hash:
+     - **Same bundle ID, tool removed:** remove it. It's still the app reel placed, and a bundle holds no user data.
+     - **Same bundle ID, tool still installed:** if its `CFBundleShortVersionString` is newer than mise's version, leave it,
+       because a downgrade could break the app's data, and the app would only update again. `reel doctor` reports it.
+       Otherwise replace it with mise's copy.
+     - **Another bundle ID, or none that can be read:** it's not our app any more. Keep it and warn.
 6. Write `owned.json` atomically (temp file + rename) under a lock file, because mise may run hooks for several
    tools at once.
 
@@ -598,11 +625,12 @@ next run or by running `reel desktop sync` by hand.
 
 The chain from upstream to the user's desktop:
 
-1. **Registry review**: each recipe is a human-merged PR. Only the bot edits version constraints, and only after the scans
-   pass.
+1. **Registry review**: each recipe is a human-merged PR, and that review is all that covers its first version (§7.3). After
+   that, only the bot adds versions to the allow-list, and only after the scans pass.
 2. **Registry scans** (section 7): malware (VirusTotal, ClamAV, YARA) and a smoke install. Dependency CVEs and repo health
    are recorded, but don't block.
-3. **Allow-list**: mise can resolve only scanned versions. Newer upstream releases fail closed.
+3. **Allow-list**: mise can resolve only approved versions: the first one in a recipe, and scanned ones after it. Newer
+   upstream releases fail closed.
 4. **Integrity on the client**: mise checks the checksum from the recipe and records it in `mise.lock`. A later
    install from the lockfile must match it.
 5. **Provenance**: upstream attestations, cosign and SLSA are verified when present. Gap builds come from a recorded commit
@@ -613,11 +641,13 @@ The chain from upstream to the user's desktop:
    `aqua.registries` means trusting reel-registry, just as using mise means trusting its bundled registry.
 
 Not covered:
+- The first version in a new recipe, which nobody scans (§7.3).
 - What an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub itself.
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
 - **An app that updates itself.** On macOS, SteamInRust downloads new releases from upstream and installs them at the next
   start, by default and without waiting for our scan. mise keeps showing the old version. On Linux it only announces them.
+  The sync recognises such an app by its bundle ID, so it still goes away when the user removes it (§8.2, step 5).
 
 ## 10. Known limits and open questions
 
@@ -636,6 +666,8 @@ Not covered:
 ## 11. Future work
 
 - A sandbox: bubblewrap or landlock profiles in `reel.toml`, which reel would put in the `.desktop` `Exec` line.
+- Scanning the first version of a new app: the recipe starts with an empty allow-list, and the watcher proposes the first
+  version. Today `watch.py` and the lint policy accept an empty list only when a version was yanked.
 - A human review gate for version bumps whose file layout changes (new binaries, new desktop actions).
 - Encouraging upstreams to publish attestations and Linux builds, so gap builds can be retired.
 - linux-arm64, musl targets, Windows (`.lnk` and Start menu).
