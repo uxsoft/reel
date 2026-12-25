@@ -17,4 +17,18 @@ mise use -g aqua:reel && reel setup   # helper + mise hooks
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
 
-Status: design proposal. See [docs/DESIGN.md](docs/DESIGN.md).
+Status: in development. `reel setup`, `reel doctor` and `reel list` work. `reel desktop sync` finds the installed apps, but
+doesn't place any files until the Linux and macOS backends are done. See [docs/DESIGN.md](docs/DESIGN.md).
+
+## Development
+
+mise installs the Rust toolchain:
+
+```sh
+mise install
+mise exec -- cargo test
+mise exec -- cargo clippy --all-targets -- -D warnings
+mise exec -- cargo fmt --check
+```
+
+Set `REEL_REGISTRY` to a URL or a local folder to use another registry.
