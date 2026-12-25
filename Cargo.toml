@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "Desktop integration for apps that mise installs from reel-registry"
 repository = "https://github.com/uxsoft/reel"
+license = "MIT"
 publish = false
 
 [dependencies]
@@ -21,3 +22,6 @@ sha2 = "0.11"
 tempfile = "3"
 toml = "1"
 toml_edit = "0.25"
+
+[profile.release]
+strip = true

@@ -518,6 +518,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 - **Start check.** With `scan.version_args` the program is started. Without it, the check covers the architecture and the
   glibc version (Linux) or the code signature (macOS). `reel desktop sync` isn't part of it: the end-to-end tests cover it.
   The signature is checked on a copy of the `.app` without the link that mise adds when a recipe renames the program (§8.2).
+- **Command-line programs.** A package without a `reel.toml`, such as reel itself, is one. The scan then only looks for the
+  program in the archive, and starts it with `--version`.
 - **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
   the app can't change. Only one job sees the VirusTotal key, and no job in `scan.yml` can change code, PRs or releases.
   Its last job may start workflows, which it needs to start `approve.yml`.
@@ -689,9 +691,14 @@ decided the same way.
   real mise and reel-registry (`tests/macos-e2e.sh`).
 - `REEL_REGISTRY` (a URL or a local path) replaces the registry, for tests.
 - No network access except fetching `registry.yaml`, the sidecars and the files they name. No script execution. Paths are canonicalized and confined.
-- Released by this repo's GitHub Actions for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, with `SHA256SUMS` and build provenance attestations, and listed in reel-registry as
-  `pkgs/uxsoft/reel/registry.yaml` with `github_artifact_attestations.signer_workflow` set. Its versions go through
-  the same scan gate as every other app.
+- **Releases.** Pushing a tag `v<version>` starts `release.yml`. It builds `x86_64-unknown-linux-gnu` (on `ubuntu-22.04`, so
+  glibc 2.35) and `aarch64-apple-darwin` (on `macos-15`, signed ad hoc by the linker). The build jobs can only read. A separate
+  job writes `SHA256SUMS`, attests every archive and publishes the release. The archives are
+  `reel-<version>-<target>.tar.gz`, with `reel`, `README.md` and `LICENSE` in a folder of the same name.
+- **In reel-registry** it is `pkgs/uxsoft/reel/registry.yaml`, with `github_artifact_attestations.signer_workflow` set to
+  `release.yml`. The attestation is in reel's own repo, so mise verifies it (unlike those of gap builds, §6). There is no `reel.toml`,
+  because reel isn't a desktop app. Later versions go through the same scan gate as every other app. The first one, v0.1.0,
+  wasn't scanned, as in any new recipe (§7.3).
 
 ## 9. Security model
 

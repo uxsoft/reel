@@ -11,14 +11,36 @@ removal (`mise prune`), through its `aqua:` backend. reel adds two things:
 - **`reel`** is a small Rust helper that a mise hook runs. It creates and removes `.desktop` files and icons on Linux,
   and copies `.app` bundles into `~/Applications` on macOS.
 
+## Install
+
+reel runs on x86-64 Linux with glibc 2.35 or newer (Ubuntu 22.04+, current Arch) and on Macs with Apple silicon. You need
+[mise](https://mise.jdx.dev/getting-started.html).
+
 ```sh
 mise settings add aqua.registries https://github.com/uxsoft/reel-registry
-mise use -g aqua:reel && reel setup   # helper + mise hooks
+mise use -g aqua:reel && reel setup
+```
+
+The first line comes first because mise finds `aqua:reel` only through reel-registry. `reel setup` then adds the hooks to
+your global mise config. `reel doctor` checks that everything is in place.
+
+Now install apps by their short names:
+
+```sh
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
 
-Status: in development, and not released yet. Linux and macOS (Apple silicon) both work. See
-[docs/DESIGN.md](docs/DESIGN.md).
+How it all works: [docs/DESIGN.md](docs/DESIGN.md).
+
+### Verify a download
+
+mise checks the checksum and the build provenance of `aqua:reel` by itself. To check an archive from the
+[releases](https://github.com/uxsoft/reel/releases) by hand:
+
+```sh
+gh attestation verify reel-*.tar.gz --repo uxsoft/reel \
+  --signer-workflow uxsoft/reel/.github/workflows/release.yml
+```
 
 ## Development
 
@@ -32,3 +54,15 @@ mise exec -- cargo fmt --check
 ```
 
 Set `REEL_REGISTRY` to a URL or a local folder to use another registry.
+
+### Release
+
+1. Set the new version in `Cargo.toml`, run `cargo build` so that `Cargo.lock` follows, and merge it.
+2. Push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+
+`release.yml` builds, attests and publishes the archives. It fails if the tag and `Cargo.toml` differ. After that,
+reel-registry's watcher proposes the version, and mise offers it once the scan has passed.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
