@@ -149,6 +149,7 @@ uxsoft/reel-registry
 ├── builds/
 │   ├── madonchik123/SteamInRust/build.sh   # gap builds: linux-x64, linux-arm64
 │   └── uxsoft/girard-rs/build.sh           # gap build: linux-arm64
+├── candidates/<owner>/<repo>/<version>.json  # a version being checked, added by watch.yml's PR (§7.1)
 ├── scans/<owner>/<repo>/<version>.json     # scan records (one per approved or blocked version)
 └── .github/workflows/
     ├── lint.yml       # aqua schema + lint, exactly one unique alias per package that follows the naming rule,
@@ -364,6 +365,7 @@ app = "SteamInRust.app"
 | `linux.icons[]` | `{src \| registry_file, size, name}`. `size` is `scalable` or `NxN`. |
 | `linux.icon_tree` | A hicolor-style tree to copy as is. |
 | `macos.app` | Path in the install dir of the `.app` bundle. |
+| `watch.prerelease` | `true` lets the release watcher propose upstream pre-releases (§7.1). The reel helper ignores `[watch]`. |
 
 Variables: `{version}` (without the `v`), `{arch}` (`x86_64`/`aarch64`), `{install_dir}` (the mise install path).
 Every resolved path must stay inside the install dir, or inside the sidecar's own registry folder. There are no
@@ -416,6 +418,33 @@ watch (hourly) ──► PR "disktree 0.11.0 → 0.12.0"
                            │  scans/<owner>/<repo>/<version>.json, regenerates registry.yaml, auto-merges
                            └ any blocking check red → label `blocked`, version stays uninstallable
 ```
+
+### 7.1 The release watcher (`watch.yml`)
+
+The watcher runs hourly, or by hand with `package` and `dry_run` inputs. The logic is in `scripts/watch.py`. It finds
+apps by reading `pkgs/**/registry.yaml`, so merging a recipe is all it takes to have an app watched.
+
+- **Which version.** The highest semver release newer than the one in `version_constraint`, ignoring drafts, yanked
+  versions and pre-releases (unless `watch.prerelease` is set).
+- **The PR.** The branch is `watch/<owner>/<repo>/<version>`, labelled `version-bump`. It adds only
+  `candidates/<owner>/<repo>/<version>.json` (`schema/candidate.schema.json`): the upstream tag, the commit it resolved
+  to, the assets with their digests, `gap_platforms` and `skipped_versions`. It changes no constraint.
+- **One open PR per app.** A newer version closes the older PR as superseded. If upstream adds assets or moves the tag,
+  the PR gets a new commit and the checks run again. A closed PR stays closed.
+- **Skipped versions must stay blocked.** Raising the constraint from `<= 0.11.0` to `<= 0.13.0` also approves 0.12.0,
+  which nothing scanned. So `approve.yml` adds `&& Version != "<tag>"` for each entry in `skipped_versions`.
+- **Starting the checks.** The watcher uses `GITHUB_TOKEN`. GitHub holds `pull_request` runs on such PRs until a
+  maintainer approves them (`action_required`), and they can be ignored. The watcher therefore starts `lint.yml`, `scan.yml` and, if `gap_platforms` isn't empty, `build.yml` with `workflow_dispatch` on
+  the PR branch, once per head commit. `build.yml` and `scan.yml` take one input, `candidate` (the path of the JSON
+  file). They start at the same time, so scan has to wait for the gap build's release.
+- **Rate limits.** Upstream responses are cached between runs and requested conditionally. A 304 is free. GitHub
+  hashes the token into its ETags and `GITHUB_TOKEN` is new in every run, so the watcher derives the ETag from the cached
+  body. If GitHub changes that formula, requests answer 200 again and the run logs a warning.
+- **Commits by others.** The watcher marks its commits with a `Reel-Watch:` trailer. Once a branch's head commit
+  lacks it, for example after `approve.yml` pushes, the watcher leaves the branch alone.
+
+### 7.2 Other rules
+
 - **New recipes** arrive as normal PRs, run the same checks, and need a maintainer to merge them.
 - **Yanking**: a maintainer-merged PR (or a `yank` workflow dispatch) adds `&& Version != "vX"` to the top-level
   constraint, plus an override with an error message. `mise upgrade` then moves users off the version, and the
