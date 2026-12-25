@@ -6,7 +6,8 @@ reel lets you install third-party desktop apps from GitHub the way mise installs
 file, and launchers and icons appear and disappear with them. We write two things ourselves:
 
 1. **`uxsoft/reel-registry`**: an aqua registry with one recipe per app. Its CI scans every upstream
-   version before mise can install it, and builds the platforms upstream doesn't ship.
+   version before mise can install it (except the first one in a new recipe, §7.3), and builds the platforms upstream
+   doesn't ship.
 2. **`reel`**: a small Rust helper (this repo). A global mise hook calls it after every install and uninstall. It creates or
    removes the desktop integration: `.desktop` files and icons on Linux, and the `.app` in `~/Applications` on macOS.
 
@@ -20,17 +21,17 @@ lockfile, and removal.
 **Goals**
 - Declarative installs. Adding an app to the config installs it. Removing it and running `mise prune` uninstalls
   it, including its launcher and icons.
-- Desktop apps with icons on Ubuntu, Arch and macOS. Targets: `linux-x64`, `linux-arm64`, `macos-arm64`.
+- Desktop apps with icons on Ubuntu, Arch and macOS. Targets: `linux-x64` and `macos-arm64`.
 - Building as little as possible. We use upstream release files whenever they exist, and build only the missing
   platforms.
 - Security: integrity and provenance checks on the client, malware and vulnerability scanning in the registry, and
-  an allow-list so only scanned versions can be installed.
+  an allow-list so only approved versions can be installed.
 - Per-user installs, with no sudo.
 
 **Non-goals**
 - Our own download and install engine (mise already has one).
 - A wrapper CLI over mise.
-- Windows.
+- Windows, and Linux on arm64.
 - System-wide installs.
 - Installing apps that aren't in reel-registry.
 - Building from source on the user's machine.
@@ -118,11 +119,14 @@ Seed names: `disktree` (tobi/disktree), `girard` (uxsoft/girard-rs), `steam-in-r
 
 ## 4. Platform coverage of the seed apps (as of 2026-12-24)
 
-| App | linux-x64 | linux-arm64 | macos-arm64 | Desktop assets |
-|---|---|---|---|---|
-| tobi/disktree 0.11.0 | upstream tar.gz | upstream tar.gz | upstream zip (`disktree.app`) | `disktree.desktop.in` + `disktree.svg` in the archive |
-| uxsoft/girard-rs 0.1.66 | upstream tar.gz (`bin/ lib/ share/`) | **registry build** | upstream tar.gz (`Girard.app`) | `share/applications/dev.uxsoft.Girard.desktop`, hicolor icons |
-| madonchik123/SteamInRust 0.24.1 | **registry build** | **registry build** | upstream dmg | macOS: in the .app. Linux: the registry supplies a `.desktop` file + icon from upstream `assets/icon-256.png` |
+| App | linux-x64 | macos-arm64 | Desktop assets |
+|---|---|---|---|
+| tobi/disktree 0.11.0 | upstream tar.gz | upstream zip (`disktree.app`) | `disktree.desktop.in` + `disktree.svg` in the archive |
+| uxsoft/girard-rs 0.1.66 | upstream tar.gz (`bin/ lib/ share/`) | upstream tar.gz (`Girard.app`) | `share/applications/dev.uxsoft.Girard.desktop`, hicolor icons |
+| madonchik123/SteamInRust 0.24.1 | **registry build** | upstream dmg | macOS: in the .app. Linux: the registry supplies a `.desktop` file + icon from upstream `assets/icon-256.png` |
+
+linux-arm64 isn't a target, not even for disktree, whose upstream ships it. girard would have needed our own build there,
+with its bundled Chromium (CEF).
 
 Checksums upstream: disktree publishes `<asset>.sha256` per file, girard publishes `SHA256SUMS`, and SteamInRust publishes
 `SHA256SUMS-macos.txt`. None of them publishes GitHub artifact attestations yet. The scan pipeline should note that
@@ -147,14 +151,14 @@ uxsoft/reel-registry
 │   │       └── steam-in-rust.png
 │   └── uxsoft/reel/registry.yaml     # the helper itself
 ├── builds/
-│   ├── madonchik123/SteamInRust/build.sh   # gap builds: linux-x64, linux-arm64
-│   └── uxsoft/girard-rs/build.sh           # gap build: linux-arm64
+│   ├── lib.sh                              # shared helpers
+│   └── madonchik123/SteamInRust/build.sh   # gap build: linux-x64 (plus patches/, if upstream needs them)
 ├── candidates/<owner>/<repo>/<version>.json  # a version being checked, added by watch.yml's PR (§7.1)
-├── scans/<owner>/<repo>/<version>.json     # scan records, one per approved version (§7.2)
+├── scans/<owner>/<repo>/<version>.json     # scan records of approved versions (§7.2), except the first in a new recipe (§7.3)
 ├── schema/                           # JSON Schemas: reel.toml, candidates/, scans/, build.json (and samples that test them)
 ├── policy/                           # conftest policies for lint: aqua's, plus reel's aliases and allow-list
 │                                     # yara-ignore.txt: YARA rules with known false positives
-├── scripts/                          # watch.py, scan.py + smoke.sh, approve.py, yank.py, allowlist.py (with tests),
+├── scripts/                          # watch.py, build.py, scan.py + smoke.sh, approve.py, yank.py, allowlist.py (with tests),
 │                                     # check-reel-toml.sh
 └── .github/workflows/
     ├── lint.yml       # aqua schema + lint, exactly one unique alias per package that follows the naming rule,
@@ -208,7 +212,7 @@ packages:
     aliases:
       - name: disktree            # mise use -g aqua:disktree
     description: A treemap for finding and removing what fills your disk
-    supported_envs: [linux/amd64, linux/arm64, darwin/arm64]
+    supported_envs: [linux/amd64, darwin/arm64]
     asset: disktree-{{trimV .Version}}-{{.Arch}}-{{.OS}}.{{.Format}}
     format: tar.gz
     replacements:
@@ -252,7 +256,7 @@ name = "disktree"
 app = "disktree.app"
 ```
 
-### 5.3 Example: `pkgs/uxsoft/girard-rs/registry.yaml` (upstream + linux-arm64 gap build)
+### 5.3 Example: `pkgs/uxsoft/girard-rs/registry.yaml` (upstream files with a different layout on macOS)
 
 ```yaml
 packages:
@@ -262,7 +266,7 @@ packages:
     aliases:
       - name: girard              # mise use -g aqua:girard
     description: Desktop agent orchestrator for coding agents
-    supported_envs: [linux/amd64, linux/arm64, darwin/arm64]
+    supported_envs: [linux/amd64, darwin/arm64]
     asset: girard-{{trimV .Version}}-{{.OS}}-{{.Arch}}.tar.gz
     format: tar.gz
     replacements:
@@ -280,15 +284,6 @@ packages:
         files:
           - name: girard
             src: girard-{{trimV .Version}}-macos-arm64/Girard.app/Contents/MacOS/girard
-      - goos: linux
-        goarch: arm64
-        # Upstream has no linux-arm64 build, so use the reel-registry gap build.
-        type: http
-        url: https://github.com/uxsoft/reel-registry/releases/download/girard-rs-v{{trimV .Version}}/girard-{{trimV .Version}}-linux-arm64.tar.gz
-        checksum:
-          type: http
-          url: https://github.com/uxsoft/reel-registry/releases/download/girard-rs-v{{trimV .Version}}/SHA256SUMS
-          algorithm: sha256
     version_constraint: Version in ["v0.1.66"]
     version_overrides:
       - version_constraint: "true"
@@ -310,7 +305,7 @@ icon_tree = "girard-{version}-linux-{arch}/share/icons/hicolor"   # copy every s
 app = "girard-{version}-macos-arm64/Girard.app"
 ```
 
-### 5.4 Example: `pkgs/madonchik123/SteamInRust/registry.yaml` (dmg on macOS, gap builds on Linux)
+### 5.4 Example: `pkgs/madonchik123/SteamInRust/registry.yaml` (dmg on macOS, gap build on Linux)
 
 ```yaml
 packages:
@@ -320,7 +315,7 @@ packages:
     aliases:
       - name: steam-in-rust       # mise use -g aqua:steam-in-rust
     description: The Steam desktop client, rewritten in Rust
-    supported_envs: [linux/amd64, linux/arm64, darwin/arm64]
+    supported_envs: [linux/amd64, darwin/arm64]
     # macOS: upstream dmg
     asset: SteamInRust-{{trimV .Version}}-macos.dmg
     format: dmg
@@ -330,21 +325,23 @@ packages:
       algorithm: sha256
     files:
       - name: steam-in-rust
-        src: SteamInRust.app/Contents/MacOS/SteamInRust   # confirm the exact names in ticket 1
+        src: SteamInRust.app/Contents/MacOS/steam-rs
     overrides:
       - goos: linux
-        # Upstream has no Linux builds, so use reel-registry gap builds (x86_64 + aarch64).
+        # Upstream has no Linux build, so build.yml makes one.
         type: http
         url: https://github.com/uxsoft/reel-registry/releases/download/SteamInRust-v{{trimV .Version}}/steam-in-rust-{{trimV .Version}}-linux-{{.Arch}}.tar.gz
         format: tar.gz
-        replacements: {amd64: x86_64, arm64: aarch64}
+        replacements: {amd64: x86_64}
         checksum:
           type: http
           url: https://github.com/uxsoft/reel-registry/releases/download/SteamInRust-v{{trimV .Version}}/SHA256SUMS
           algorithm: sha256
+        github_artifact_attestations:                     # checked by aqua, not by mise (§6)
+          repository: uxsoft/reel-registry
+          signer_workflow: uxsoft/reel-registry/.github/workflows/build.yml
         files:
           - name: steam-in-rust
-            src: steam-in-rust
     version_constraint: Version in ["v0.24.1"]
     version_overrides:
       - version_constraint: "true"
@@ -383,7 +380,7 @@ app = "SteamInRust.app"
 | `scan.version_args` | Arguments that make the program print something and exit with 0 without opening a window, e.g. `["--version"]`. The smoke test starts the program with them (§7.2). The reel helper ignores `[scan]`. |
 | `watch.prerelease` | `true` lets the release watcher propose upstream pre-releases (§7.1). The reel helper ignores `[watch]`. |
 
-Variables: `{version}` (without the `v`), `{arch}` (`x86_64`/`aarch64`), `{install_dir}` (the mise install path).
+Variables: `{version}` (without the `v`), `{arch}` (`x86_64`; `aarch64` on macOS), `{install_dir}` (the mise install path).
 Every resolved path must stay inside the install dir, or inside the sidecar's own registry folder. There are no
 scripts and no URLs.
 
@@ -391,30 +388,53 @@ scripts and no URLs.
 
 A gap build is our own build of a platform that upstream doesn't ship.
 
-- `builds/<owner>/<repo>/build.sh` gets `VERSION`, `TARGET` and `OUT_DIR`. It builds from the upstream checkout and
-  writes one archive per target. The file layout must match the recipe's `files` and `reel.toml` paths.
-- `build.yml` is started by `watch.yml` when a new version appears, or by hand. Its steps:
+- `builds/<owner>/<repo>/build.sh` runs in the upstream checkout and gets `VERSION`, `TARGET` and `OUT_DIR`. It installs the
+  system libraries it lists at its top, and writes one archive. The file layout must match the recipe's `files` and
+  `reel.toml` paths. `builds/lib.sh` holds shared helpers. The logic of the workflow is in `scripts/build.py`.
+- `build.yml` is started by `watch.yml` with `candidate` when a new version appears, or by hand with
+  `release=<owner>/<repo>@<tag>` for a version that has no candidate file. Its steps:
   1. Check out the `commit` from the candidate file (§7.1). The watcher resolved the tag once, and build and scan never
      resolve it again, so they, the PR and the lockfile scan all refer to the same source even if upstream moves the tag.
-     Only a build started by hand for a version without a candidate file resolves the tag itself, once, at the start.
-  2. Build on **native runners**: `ubuntu-22.04` (x64, glibc 2.35 baseline, so it runs on Ubuntu 22.04+ and current
-     Arch), `ubuntu-24.04-arm` (arm64), and `macos-15` (only if the macOS build is missing). Toolchains come from
-     the upstream `rust-toolchain.toml` / `Cargo.lock` (`cargo build --locked --release`).
+     Only a build started by hand resolves the tag itself, once, at the start.
+  2. Build on a **native runner**: `ubuntu-22.04` (glibc 2.35 baseline, so it runs on Ubuntu 22.04+ and current Arch) or
+     `macos-15` (only if the macOS build is missing). The build job has no secrets and can only read.
   3. macOS: ad-hoc sign (`codesign --force --deep -s -`), because Apple silicon refuses unsigned arm64 code.
-  4. Write `SHA256SUMS` and attest every archive with `actions/attest-build-provenance`.
-  5. Publish to the reel-registry release `<repo>-v<version>` (for example `girard-rs-v0.1.67`), with a `build.json`
-     that names the upstream `commit` and the sha256 of every archive (`schema/build.schema.json`). The rules below keep a scan from passing on one
-     archive while users get another:
-     - If the release already has a `build.json` for this commit that covers every gap platform, do nothing.
-     - If it is for another commit (upstream moved the tag), delete `build.json` first, replace the archives, and upload
-       the new `build.json` last.
-     - Never change the release of an approved version.
-- Recipes that need system libraries for the build (GPUI: `libxkbcommon`, `libvulkan`, `libwayland`, and others) list
-  them at the top of `build.sh`. If a platform can't be built (for example girard's CEF on arm64), the recipe drops
-  it from `supported_envs` and says why in a comment.
-- Open question for ticket 4: can aqua `overrides` carry `github_artifact_attestations`? If yes, our build workflow
-  becomes the attestation's `signer_workflow`. If no, the checksum file from our release covers integrity, and anyone
-  can check provenance with `gh attestation verify --repo uxsoft/reel-registry <file>`.
+  4. In a separate job that runs no upstream code: write `SHA256SUMS` and attest every archive with
+     `actions/attest-build-provenance`.
+  5. Publish to the reel-registry release `<repo>-v<version>` (for example `SteamInRust-v0.24.1`), with a `build.json`
+     that names the upstream `commit` and the sha256 of every archive (`schema/build.schema.json`).
+- **Changing a release.** These rules keep a scan from passing on one archive while users get another. Whether a version is
+  approved or yanked is read from `main`. The first row that matches applies:
+
+  | The version and its release | What the build does |
+  |---|---|
+  | The version is yanked | fails and changes nothing |
+  | The release holds a complete build of this commit | nothing |
+  | Approved, and the release is incomplete or from another commit | fails and changes nothing |
+  | Approved, and there is no release | publishes only if every archive has the sha256 in `scans/<owner>/<repo>/<version>.json`, otherwise fails |
+  | Not approved, and there is no release | fills a draft, then publishes it, so nobody sees half a release |
+  | Not approved, and the release is incomplete or from another commit (upstream moved the tag) | deletes `build.json` first, replaces the archives, uploads the new `build.json` last |
+
+  An approved version is installable at once, so nothing may reach its release that wasn't scanned. Without a passed scan
+  record of the same commit, the build stops before it compiles anything. Most builds aren't reproducible, so rebuilding a
+  deleted release usually fails too. The way out is to approve a newer version.
+
+  Before it publishes, a build from a candidate also checks that its commit is still the head of the PR branch, so an older
+  run can't overwrite a newer one.
+- **Toolchain and lockfile.** The channel comes from upstream's `rust-toolchain.toml`, without a host suffix (SteamInRust
+  names a Windows toolchain), or is `stable`. Builds use `cargo build --locked --release`. If upstream raised its version only
+  in `Cargo.toml`, `build.sh` first corrects upstream's own crates in `Cargo.lock`, and fails if any third-party crate
+  would change.
+- **Patches.** Upstream may not support the platform yet. `patches/` next to `build.sh` may hold fixes, as small as
+  possible and only for what is proven broken. A patch that no longer applies fails the build. `build.sh` then starts the
+  program once, because neither upstream nor the scan does.
+- If a platform can't be built, the recipe drops it from `supported_envs` and says why in a comment.
+- **Attestations in overrides.** aqua `overrides` can carry `github_artifact_attestations`, and its `repository` field can
+  name reel-registry instead of the app's repo. The aqua CLI verifies it, with our build workflow as `signer_workflow`.
+  mise (2026.12.17) reads the block but ignores `repository`: it asks the app's repo, finds no attestation, and installs
+  without one and without a warning. So with mise, the checksum file from our release covers integrity. The scan verifies the
+  attestation before a version is approved, and anyone can check it with
+  `gh attestation verify <file> --repo uxsoft/reel-registry --signer-workflow uxsoft/reel-registry/.github/workflows/build.yml`.
 
 ## 7. Registry CI pipeline
 
@@ -433,7 +453,7 @@ watch (hourly) ──► PR "disktree 0.11.0 → 0.12.0"
                      │     │  (warns only)
                      │     ├ OpenSSF Scorecard for the upstream repo (warns only, the score is recorded)
                      │     ├ every file reel.toml names is in the archive, desktop-file-validate
-                     │     └ smoke test: `mise install` + start check in ubuntu:22.04 (x64, arm64) and
+                     │     └ smoke test: `mise install` + start check in ubuntu:22.04 (x64) and
                      │        archlinux containers, and on macos-15
                      │
                      └─► approve
@@ -466,7 +486,7 @@ marks every run as failed until the recipe changes.
 - **Starting the checks.** The watcher uses `GITHUB_TOKEN`. GitHub holds `pull_request` runs on such PRs until a
   maintainer approves them (`action_required`), and they can be ignored. The watcher therefore starts `lint.yml`,
   `scan.yml` and, if `gap_platforms` isn't empty, `build.yml` with `workflow_dispatch` on the PR branch, once per head
-  commit. `build.yml` and `scan.yml` take one input, `candidate` (the path of the JSON file).
+  commit. It passes `scan.yml` and `build.yml` one input, `candidate` (the path of the JSON file). `lint.yml` takes none.
 - **Scan and approve use the right gap build.** Build and scan start at the same time, and after a tag move the release
   of the previous build already exists. So scan waits until the release's `build.json` (§6) names the candidate's
   `commit`, checks every archive against its digests, and records those digests. `approve.yml` merges only if the
@@ -497,8 +517,18 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   major version away. Blocking would keep users on older versions, which usually have the same problem.
 - **Start check.** With `scan.version_args` the program is started. Without it, the check covers the architecture and the
   glibc version (Linux) or the code signature (macOS). `reel desktop sync` isn't part of it: the end-to-end tests cover it.
+  The signature is checked on a copy of the `.app` without the link that mise adds when a recipe renames the program (§8.2).
 - **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
-  the app can't change. Only one job sees the VirusTotal key, and only `approve.yml` can write to the repository.
+  the app can't change. Only one job sees the VirusTotal key, and no job in `scan.yml` can change code, PRs or releases.
+  Its last job may start workflows, which it needs to start `approve.yml`.
+- **Who can write.** An audit has to cover four workflows, all with `contents: write`:
+
+  | Workflow | Writes |
+  |---|---|
+  | `approve.yml` | commits the approval to the PR branch and merges it into `main`, labels and comments |
+  | `build.yml`, only its publish job | the gap build releases that users download, and their attestations (`id-token`, `attestations`) |
+  | `watch.yml` | `watch/**` branches and their PRs |
+  | `yank.yml` | pushes straight to `main` |
 - **Approving.** `approve.yml` runs `main`'s code and doesn't trust the record's own verdict: it works it out again from the
   checks and the recipe. It then checks that the PR is open and still at the scanned commit, that it changes only the
   candidate file, that `lint.yml` passed, and that the tag, the upstream files and the gap release are unchanged. It
@@ -515,7 +545,11 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 
 ### 7.3 Other rules
 
-- **New recipes** arrive as normal PRs, run the same checks, and need a maintainer to merge them.
+- **New recipes** arrive as normal PRs, and a maintainer merges them. Only `lint.yml` runs on such a PR: `scan.yml` needs a
+  candidate file, and `approve.yml` refuses a PR that changes anything else. So **the first version in a new recipe isn't
+  scanned.** It relies on the maintainer's review and has no scan record. Every later version goes through the scan. The
+  three seed apps started this way. A platform that needs a gap build only becomes available with the first scanned
+  version, because an approved version without a scan record isn't built (§6).
 - **Yanking**: `yank.yml` (inputs `app`, `version`, `reason`), or a PR by a maintainer, removes the tag from the list and
   adds a `Version == "vX"` override with an error message (§5.1). The workflow pushes straight to `main` and writes the
   reason to the scan record. `mise upgrade` then moves users off the version, and the error tells anyone who pinned it.
@@ -530,7 +564,7 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 |---|---|
 | `reel desktop sync` | Brings the desktop integration in line with what mise has installed. Safe to run any number of times. The hooks call it. |
 | `reel setup` | Adds `aqua.registries` + hooks to the global mise config (`toml_edit`). Does nothing if they're already there. |
-| `reel doctor` | Checks: registry configured, hooks present, config trusted (`mise trust --show`), `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
+| `reel doctor` | Checks: registry configured, hooks present, config trusted (`mise trust --show`), `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
 | `reel list` | Lists the desktop entries and apps reel manages, and which tool each belongs to. |
 
 ### 8.2 `reel desktop sync` algorithm
@@ -555,14 +589,24 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
    - **macOS**:
      - Copy the `.app` to `~/Applications/<Name>.app` with `ditto` (a copy, because Launchpad and Spotlight ignore
        symlinks). Then touch the bundle so LaunchServices notices it.
+     - Leave out the link that mise adds in `Contents/MacOS` when a recipe renames the program (SteamInRust:
+       `steam-in-rust` → `steam-rs`). A signed bundle may not contain added files, so with the link the signature is invalid.
      - Upstream signatures are kept as they are. mise downloads over HTTPS without the quarantine flag, so
        Gatekeeper doesn't prompt for apps installed this way. The doc states this trust trade-off: the registry's
        scans take the place of notarization.
-5. Compare with `~/.local/state/reel/owned.json` (each record: path, sha256 or bundle hash, tool, version):
+5. Compare with `~/.local/state/reel/owned.json` (each record: path, sha256 or bundle hash, tool, version, and for an `.app`
+   its bundle ID, `CFBundleIdentifier`):
    - Place missing or outdated files. **Never overwrite a path that isn't in `owned.json`**: print a warning and
      skip it.
    - Remove owned files whose tool is no longer installed, or that the current version no longer needs. If the
      file was changed by hand (hash mismatch), keep it and warn.
+   - An owned `.app` whose hash doesn't match may have updated itself (§9), so for bundles the bundle ID decides, not the
+     hash:
+     - **Same bundle ID, tool removed:** remove it. It's still the app reel placed, and a bundle holds no user data.
+     - **Same bundle ID, tool still installed:** if its `CFBundleShortVersionString` is newer than mise's version, leave it,
+       because a downgrade could break the app's data, and the app would only update again. `reel doctor` reports it.
+       Otherwise replace it with mise's copy.
+     - **Another bundle ID, or none that can be read:** it's not our app any more. Keep it and warn.
 6. Write `owned.json` atomically (temp file + rename) under a lock file, because mise may run hooks for several
    tools at once.
 
@@ -573,8 +617,7 @@ next run or by running `reel desktop sync` by hand.
 - Rust 2024, single binary. Crates: `clap`, `serde`, `serde_json`, `toml`, `toml_edit`, `reqwest` (rustls, blocking),
   `sha2`, `directories`, `anyhow`, `fs4` (lock), `plist` (macOS, reading `CFBundleName`).
 - No network access except fetching sidecars. No script execution. Paths are canonicalized and confined.
-- Released by this repo's GitHub Actions for `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` and
-  `aarch64-apple-darwin`, with `SHA256SUMS` and build provenance attestations, and listed in reel-registry as
+- Released by this repo's GitHub Actions for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, with `SHA256SUMS` and build provenance attestations, and listed in reel-registry as
   `pkgs/uxsoft/reel/registry.yaml` with `github_artifact_attestations.signer_workflow` set. Its versions go through
   the same scan gate as every other app.
 
@@ -582,11 +625,12 @@ next run or by running `reel desktop sync` by hand.
 
 The chain from upstream to the user's desktop:
 
-1. **Registry review**: each recipe is a human-merged PR. Only the bot edits version constraints, and only after the scans
-   pass.
+1. **Registry review**: each recipe is a human-merged PR, and that review is all that covers its first version (§7.3). After
+   that, only the bot adds versions to the allow-list, and only after the scans pass.
 2. **Registry scans** (section 7): malware (VirusTotal, ClamAV, YARA) and a smoke install. Dependency CVEs and repo health
    are recorded, but don't block.
-3. **Allow-list**: mise can resolve only scanned versions. Newer upstream releases fail closed.
+3. **Allow-list**: mise can resolve only approved versions: the first one in a recipe, and scanned ones after it. Newer
+   upstream releases fail closed.
 4. **Integrity on the client**: mise checks the checksum from the recipe and records it in `mise.lock`. A later
    install from the lockfile must match it.
 5. **Provenance**: upstream attestations, cosign and SLSA are verified when present. Gap builds come from a recorded commit
@@ -597,14 +641,19 @@ The chain from upstream to the user's desktop:
    `aqua.registries` means trusting reel-registry, just as using mise means trusting its bundled registry.
 
 Not covered:
+- The first version in a new recipe, which nobody scans (§7.3).
 - What an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub itself.
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
+- **An app that updates itself.** On macOS, SteamInRust downloads new releases from upstream and installs them at the next
+  start, by default and without waiting for our scan. mise keeps showing the old version. On Linux it only announces them.
+  The sync recognises such an app by its bundle ID, so it still goes away when the user removes it (§8.2, step 5).
 
 ## 10. Known limits and open questions
 
 - **`latest` lags** behind upstream by the length of the scan pipeline (target under an hour).
-- **Attestations in overrides**: open question for gap-build platforms (section 6).
+- **mise doesn't verify the attestations of gap builds.** It ignores `github_artifact_attestations.repository` (§6), so on the
+  client only the checksum protects them. Fixing that needs a change in mise.
 - **Hooks during `mise prune`**: global `postuninstall` should fire on prune. The end-to-end tests must confirm this.
   If it doesn't, the fallback is to document `mise prune && reel desktop sync`, or to add a `reel prune` alias.
 - **`.dmg` extraction**: aqua uses `hdiutil`, which macOS 27 deprecates (aqua issue #5384, PR #5385 switches to
@@ -617,9 +666,11 @@ Not covered:
 ## 11. Future work
 
 - A sandbox: bubblewrap or landlock profiles in `reel.toml`, which reel would put in the `.desktop` `Exec` line.
+- Scanning the first version of a new app: the recipe starts with an empty allow-list, and the watcher proposes the first
+  version. Today `watch.py` and the lint policy accept an empty list only when a version was yanked.
 - A human review gate for version bumps whose file layout changes (new binaries, new desktop actions).
-- Encouraging upstreams to publish attestations and arm64 builds, so gap builds can be retired.
-- musl targets, Windows (`.lnk` and Start menu).
+- Encouraging upstreams to publish attestations and Linux builds, so gap builds can be retired.
+- linux-arm64, musl targets, Windows (`.lnk` and Start menu).
 - Third-party registries that use the same sidecar format.
 
 ## 12. Work breakdown
@@ -628,7 +679,7 @@ The work is tracked as Backlog tickets:
 1. reel-registry setup: layout, the 3 seed recipes and sidecars, lint and schema CI, user setup docs.
 2. Registry CI: an upstream release watcher that opens version-bump PRs.
 3. Registry CI: the scan pipeline, scan records, the allow-list generator, auto-merge, yanking.
-4. Registry CI: gap builds (SteamInRust linux-x64/arm64, girard linux-arm64), attestations, recipe overrides.
+4. Registry CI: gap builds (SteamInRust linux-x64), attestations, recipe overrides.
 5. reel helper core: reading the mise inventory, fetching sidecars, ownership state, `setup`, `doctor`, `list`.
 6. reel helper: Linux desktop integration.
 7. reel helper: macOS `.app` integration.
