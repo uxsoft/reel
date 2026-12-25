@@ -151,13 +151,16 @@ uxsoft/reel-registry
 │   └── uxsoft/girard-rs/build.sh           # gap build: linux-arm64
 ├── candidates/<owner>/<repo>/<version>.json  # a version being checked, added by watch.yml's PR (§7.1)
 ├── scans/<owner>/<repo>/<version>.json     # scan records (one per approved or blocked version)
+├── schema/                           # JSON Schemas: reel.toml, candidates/ (and samples that test them)
+├── policy/                           # conftest policies for lint: aqua's, plus reel's aliases and allow-list
+├── scripts/                          # watch.py (the release watcher, with tests), check-reel-toml.sh
 └── .github/workflows/
     ├── lint.yml       # aqua schema + lint, exactly one unique alias per package that follows the naming rule,
     │                  # reel.toml schema, desktop-file-validate
     ├── watch.yml      # cron: new upstream releases → PR
     ├── build.yml      # gap builds → release <app>-v<version> with attestations
     ├── scan.yml       # scan + smoke install, on version-bump PRs
-    └── approve.yml    # raise the allow-list, auto-merge
+    └── approve.yml    # add the version to the allow-list, auto-merge
 ```
 
 ### 5.1 The allow-list gate (`version_overrides`)
@@ -166,19 +169,28 @@ aqua checks the top-level `version_constraint` first. If it doesn't match, it tr
 reel recipe ends with this pattern. **Only the CI bot edits the constraints.**
 
 ```yaml
-    version_constraint: semver("<= 0.11.0") && Version != "v0.10.1"   # newest approved, minus yanked versions
+    version_constraint: Version in ["v0.10.0", "v0.11.0"]     # every approved upstream tag, one by one
     version_overrides:
-      - version_constraint: Version == "v0.10.1"
-        no_asset: true
+      - version_constraint: Version == "v0.10.1"               # a yanked version
         error_message: "disktree v0.10.1 was yanked by reel-registry: see scans/tobi/disktree/0.10.1.json"
-      - version_constraint: "true"
-        no_asset: true
+      - version_constraint: "true"                             # everything else
         error_message: "This version has not been scanned by reel-registry yet. Pin the newest approved version or retry later."
 ```
 
-When `mise use aqua:x@latest` runs within about an hour of an upstream release, it fails until CI approves the
-version. This is on purpose. Recipes that use `version_overrides` for real format changes keep those entries above the
-catch-all.
+- **A list, not a range.** `semver("<= 0.11.0")` would also approve versions nobody scanned: ones that were skipped, and
+  backports published later. With a list, anything that isn't on it fails closed.
+- **Tags exactly as upstream spells them**, including the `v`. If mise can't look up the release tag, it tries both
+  `0.12.0` and `v0.12.0` and accepts either match. Leaving a version off the list blocks both spellings, but excluding
+  only one of them would not.
+- **Pre-releases** are listed like any other tag, for example `"v1.0.0-rc.1"`.
+- **No `no_asset` next to `error_message`.** mise checks `no_asset` first, and then prints "no asset released" instead of
+  the message.
+
+`policy/reel/allowlist.rego` enforces all of this in lint, and that no yanked tag is still on the list.
+
+Until CI approves a new upstream release, usually within about an hour, `latest` resolves to the previous approved
+version, and asking for the new one explicitly fails. This is on purpose. Recipes that use `version_overrides` for real format changes keep those entries above the
+catch-all, and these entries need the same explicit list of tags, because they install something too.
 
 ### 5.2 Example: `pkgs/tobi/disktree/registry.yaml`
 
@@ -210,10 +222,9 @@ packages:
         files:
           - name: disktree
             src: disktree.app/Contents/MacOS/disktree
-    version_constraint: semver("<= 0.11.0")
+    version_constraint: Version in ["v0.11.0"]
     version_overrides:
       - version_constraint: "true"
-        no_asset: true
         error_message: "This version has not been scanned by reel-registry yet."
 ```
 
@@ -272,10 +283,9 @@ packages:
           type: http
           url: https://github.com/uxsoft/reel-registry/releases/download/girard-rs-v{{trimV .Version}}/SHA256SUMS
           algorithm: sha256
-    version_constraint: semver("<= 0.1.66")
+    version_constraint: Version in ["v0.1.66"]
     version_overrides:
       - version_constraint: "true"
-        no_asset: true
         error_message: "This version has not been scanned by reel-registry yet."
 ```
 
@@ -329,10 +339,9 @@ packages:
         files:
           - name: steam-in-rust
             src: steam-in-rust
-    version_constraint: semver("<= 0.24.1")
+    version_constraint: Version in ["v0.24.1"]
     version_overrides:
       - version_constraint: "true"
-        no_asset: true
         error_message: "This version has not been scanned by reel-registry yet."
 ```
 
@@ -378,14 +387,21 @@ A gap build is our own build of a platform that upstream doesn't ship.
 - `builds/<owner>/<repo>/build.sh` gets `VERSION`, `TARGET` and `OUT_DIR`. It builds from the upstream checkout and
   writes one archive per target. The file layout must match the recipe's `files` and `reel.toml` paths.
 - `build.yml` is started by `watch.yml` when a new version appears, or by hand. Its steps:
-  1. Resolve the upstream tag to a **commit SHA** and record it. The build uses that SHA, so a tag moved later has
-     no effect.
+  1. Check out the `commit` from the candidate file (§7.1). The watcher resolved the tag once, and build and scan never
+     resolve it again, so they, the PR and the lockfile scan all refer to the same source even if upstream moves the tag.
+     Only a build started by hand for a version without a candidate file resolves the tag itself, once, at the start.
   2. Build on **native runners**: `ubuntu-22.04` (x64, glibc 2.35 baseline, so it runs on Ubuntu 22.04+ and current
      Arch), `ubuntu-24.04-arm` (arm64), and `macos-14` (only if the macOS build is missing). Toolchains come from
      the upstream `rust-toolchain.toml` / `Cargo.lock` (`cargo build --locked --release`).
   3. macOS: ad-hoc sign (`codesign --force --deep -s -`), because Apple silicon refuses unsigned arm64 code.
   4. Write `SHA256SUMS` and attest every archive with `actions/attest-build-provenance`.
-  5. Publish to the reel-registry release `<repo>-v<version>` (for example `girard-rs-v0.1.67`).
+  5. Publish to the reel-registry release `<repo>-v<version>` (for example `girard-rs-v0.1.67`), with a `build.json`
+     that names the upstream `commit` and the sha256 of every archive. The rules below keep a scan from passing on one
+     archive while users get another:
+     - If the release already has a `build.json` for this commit that covers every gap platform, do nothing.
+     - If it is for another commit (upstream moved the tag), delete `build.json` first, replace the archives, and upload
+       the new `build.json` last.
+     - Never change the release of an approved version.
 - Recipes that need system libraries for the build (GPUI: `libxkbcommon`, `libvulkan`, `libwayland`, and others) list
   them at the top of `build.sh`. If a platform can't be built (for example girard's CEF on arm64), the recipe drops
   it from `supported_envs` and says why in a comment.
@@ -414,7 +430,7 @@ watch (hourly) ──► PR "disktree 0.11.0 → 0.12.0"
                      │        in ubuntu:22.04 and archlinux containers, and on macos-14
                      │
                      └─► approve
-                           ├ all blocking checks green → bot raises version_constraint, writes
+                           ├ all blocking checks green → bot adds the tag to version_constraint, writes
                            │  scans/<owner>/<repo>/<version>.json, regenerates registry.yaml, auto-merges
                            └ any blocking check red → label `blocked`, version stays uninstallable
 ```
@@ -422,33 +438,42 @@ watch (hourly) ──► PR "disktree 0.11.0 → 0.12.0"
 ### 7.1 The release watcher (`watch.yml`)
 
 The watcher runs hourly, or by hand with `package` and `dry_run` inputs. The logic is in `scripts/watch.py`. It finds
-apps by reading `pkgs/**/registry.yaml`, so merging a recipe is all it takes to have an app watched.
+apps by reading `pkgs/**/registry.yaml`, so merging a recipe is enough to have an app watched. The exception is a recipe
+that uses `version_filter` or `version_source`: the watcher doesn't support those, proposes nothing for the app, and
+marks every run as failed until the recipe changes.
 
-- **Which version.** The highest semver release newer than the one in `version_constraint`, ignoring drafts, yanked
-  versions and pre-releases (unless `watch.prerelease` is set).
+- **Which version.** The highest semver release above the newest approved one, ignoring drafts, yanked and rejected
+  versions, and pre-releases (unless `watch.prerelease` is set). Older backports aren't proposed. They stay blocked,
+  because they aren't on the allow-list.
 - **The PR.** The branch is `watch/<owner>/<repo>/<version>`, labelled `version-bump`. It adds only
   `candidates/<owner>/<repo>/<version>.json` (`schema/candidate.schema.json`): the upstream tag, the commit it resolved
-  to, the assets with their digests, `gap_platforms` and `skipped_versions`. It changes no constraint.
-- **One open PR per app.** A newer version closes the older PR as superseded. If upstream adds assets or moves the tag,
-  the PR gets a new commit and the checks run again. A closed PR stays closed.
-- **Skipped versions must stay blocked.** Raising the constraint from `<= 0.11.0` to `<= 0.13.0` also approves 0.12.0,
-  which nothing scanned. So `approve.yml` adds `&& Version != "<tag>"` for each entry in `skipped_versions`.
+  to, the assets with their digests, `gap_platforms`, and `skipped_versions` for information. It changes no constraint.
+- **One open PR per app.** A newer version closes the older PR and labels it `superseded`. The watcher does the same to
+  the PR of a release that upstream withdrew. If upstream adds assets or moves the tag, the PR gets a new commit and the
+  checks run again.
+- **Rejecting a version.** A PR that a maintainer closes stays closed, and the watcher falls back to the next highest
+  version that wasn't rejected. `superseded` isn't a rejection, so such a version gets a new PR when its turn comes.
+- **Commits by others.** The watcher marks its commits with a `Reel-Watch:` trailer. Once a branch's head commit lacks
+  it, for example after `approve.yml` or a maintainer pushes, the watcher doesn't update, close or delete it. If a newer
+  version comes out, the PR only gets a comment, so the app can have two open PRs for a while.
 - **Starting the checks.** The watcher uses `GITHUB_TOKEN`. GitHub holds `pull_request` runs on such PRs until a
-  maintainer approves them (`action_required`), and they can be ignored. The watcher therefore starts `lint.yml`, `scan.yml` and, if `gap_platforms` isn't empty, `build.yml` with `workflow_dispatch` on
-  the PR branch, once per head commit. `build.yml` and `scan.yml` take one input, `candidate` (the path of the JSON
-  file). They start at the same time, so scan has to wait for the gap build's release.
+  maintainer approves them (`action_required`), and they can be ignored. The watcher therefore starts `lint.yml`,
+  `scan.yml` and, if `gap_platforms` isn't empty, `build.yml` with `workflow_dispatch` on the PR branch, once per head
+  commit. `build.yml` and `scan.yml` take one input, `candidate` (the path of the JSON file).
+- **Scan and approve use the right gap build.** Build and scan start at the same time, and after a tag move the release
+  of the previous build already exists. So scan waits until the release's `build.json` (§6) names the candidate's
+  `commit`, checks every archive against its digests, and records those digests. `approve.yml` merges only if the
+  release still has the recorded digests and the PR's head commit is the one that was scanned.
 - **Rate limits.** Upstream responses are cached between runs and requested conditionally. A 304 is free. GitHub
   hashes the token into its ETags and `GITHUB_TOKEN` is new in every run, so the watcher derives the ETag from the cached
   body. If GitHub changes that formula, requests answer 200 again and the run logs a warning.
-- **Commits by others.** The watcher marks its commits with a `Reel-Watch:` trailer. Once a branch's head commit
-  lacks it, for example after `approve.yml` pushes, the watcher leaves the branch alone.
 
 ### 7.2 Other rules
 
 - **New recipes** arrive as normal PRs, run the same checks, and need a maintainer to merge them.
-- **Yanking**: a maintainer-merged PR (or a `yank` workflow dispatch) adds `&& Version != "vX"` to the top-level
-  constraint, plus an override with an error message. `mise upgrade` then moves users off the version, and the
-  error tells anyone who pinned it.
+- **Yanking**: a maintainer-merged PR (or a `yank` workflow dispatch) removes the tag from the
+  top-level list and adds a `Version == "vX"` override with an error message (§5.1). `mise upgrade` then moves users off
+  the version, and the error tells anyone who pinned it.
 - Secrets: `VIRUSTOTAL_API_KEY` as a repository secret. Workflows use the least `permissions:` they need, and
   actions are pinned by SHA.
 
