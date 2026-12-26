@@ -2,12 +2,16 @@
 //!
 //! The rules are those of `schema/reel.schema.json` in reel-registry.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::{
+    command,
     confine::{TreeFile, check_relative, confine, confine_tree, has_parent},
     deb,
     mise::InstalledTool,
@@ -77,6 +81,17 @@ struct Icon {
 #[serde(deny_unknown_fields)]
 struct Macos {
     app: String,
+    command: Option<Command>,
+}
+
+/// For an app that can't be started through the link mise makes. See [`command::write`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    /// The path in the install dir of mise's link.
+    file: String,
+    /// The path in the install dir of the program.
+    program: String,
 }
 
 impl Sidecar {
@@ -109,6 +124,9 @@ impl Sidecar {
         if let Some(macos) = &self.macos {
             check_install_path(&macos.app).context("macos.app")?;
             ensure!(macos.app.ends_with(".app"), "macos.app must end in .app");
+            if let Some(command) = &macos.command {
+                command.validate(&macos.app).context("macos.command")?;
+            }
         }
         Ok(())
     }
@@ -123,6 +141,18 @@ impl Deb {
             self.file
         );
         check_install_path(&self.program)
+    }
+}
+
+impl Command {
+    fn validate(&self, app: &str) -> Result<()> {
+        check_install_path(&self.file)?;
+        check_install_path(&self.program)?;
+        let in_app = |path: &str| Path::new(path).starts_with(app);
+        ensure!(in_app(&self.program), "the program must be in {app}");
+        // A signed app may not contain other files.
+        ensure!(!in_app(&self.file), "the file can't be in {app}");
+        Ok(())
     }
 }
 
@@ -390,17 +420,25 @@ impl Resolver<'_> {
 }
 
 impl Sidecar {
-    /// Unpacks the app if mise couldn't. This has to come before [`Self::resolve`].
-    pub fn unpack(&self, tool: &InstalledTool, os: Os, arch: &str) -> Result<()> {
-        let Some(package) = self.linux.as_ref().and_then(|linux| linux.deb.as_ref()) else {
-            return Ok(());
-        };
-        if os != Os::Linux {
-            return Ok(());
-        }
+    /// Does in the install dir what mise couldn't: unpacks a `.deb`, and makes the command of a
+    /// macOS app work. This has to come before [`Self::resolve`].
+    pub fn prepare(&self, tool: &InstalledTool, os: Os, arch: &str) -> Result<()> {
         let variables = [("version", strip_v(&tool.version)), ("arch", arch)];
-        let program = expand(&package.program, &variables)?;
-        deb::unpack(&tool.install_path, &package.file, &program)
+        let dir = &tool.install_path;
+        let package = self.linux.as_ref().and_then(|linux| linux.deb.as_ref());
+        let command = self.macos.as_ref().and_then(|macos| macos.command.as_ref());
+        match (os, package, command) {
+            (Os::Linux, Some(package), _) => {
+                deb::unpack(dir, &package.file, &expand(&package.program, &variables)?)
+            }
+            (Os::Macos, _, Some(command)) => command::write(
+                dir,
+                &expand(&command.file, &variables)?,
+                &expand(&command.program, &variables)?,
+            )
+            .context("macos.command"),
+            _ => Ok(()),
+        }
     }
 
     /// Finds the files of the installed version. Only the section for `os` is looked at, because
@@ -447,7 +485,7 @@ impl Sidecar {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::symlink, path::Path};
+    use std::{fs, os::unix::fs::symlink};
 
     use super::*;
     use crate::registry::Source;
@@ -594,6 +632,10 @@ mod tests {
             "[[linux.icons]]\nsrc = 'a'\nsize = '0x1'\nname = 'x'",
             "[[linux.icons]]\nsrc = 'a'\nsize = '1x1'\nname = '../x'",
             "[macos]\napp = 'x'",
+            "[macos]\napp = 'X.app'\ncommand = { file = 'x' }",
+            "[macos]\napp = 'X.app'\ncommand = { file = '../x', program = 'X.app/x' }",
+            "[macos]\napp = 'X.app'\ncommand = { file = 'X.app/x', program = 'X.app/x' }",
+            "[macos]\napp = 'X.app'\ncommand = { file = 'x', program = 'Y.app/x' }",
             "[windows]\napp = 'x'",
         ] {
             let text = format!("app_id = 'x'\n{body}");

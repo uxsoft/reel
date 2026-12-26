@@ -15,3 +15,9 @@ exec = "{install_dir}/deb/usr/bin/claude-desktop" # replaces the bare Exec=claud
 
 [macos]
 app = "Claude.app"
+
+# mise's link leads to the app, and reel replaces it with a script. The program can't be started
+# through a link.
+[macos.command]
+file = "bin/claude-desktop"
+program = "Claude.app/Contents/MacOS/Claude"

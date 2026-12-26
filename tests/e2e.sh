@@ -248,6 +248,8 @@ fixture() {
   case "$output" in "$installs"/*claude-desktop*) fail "claude starts the desktop app: $output" ;; esac
   if [ "$os" = Linux ]; then
     [ -L "$installs/aqua-claude-desktop/20.3155.1/claude-desktop" ] || fail "the .deb wasn't replaced by a link"
+  else
+    grep -q "^exec '.*/Claude.app/Contents/MacOS/Claude'" "$installs/aqua-claude-desktop/20.3155.1/bin/claude-desktop" || fail "the command isn't reel's script"
   fi
   remove_tool aqua:claude-desktop
   mise prune

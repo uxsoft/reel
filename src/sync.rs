@@ -58,7 +58,7 @@ pub fn sync(
                 return Ok(None);
             };
             let sidecar = Sidecar::parse(&text).context("invalid reel.toml")?;
-            sidecar.unpack(&item.tool, platform.os(), ARCH)?;
+            sidecar.prepare(&item.tool, platform.os(), ARCH)?;
             let app = sidecar.resolve(&item.tool, &item.package, registry, platform.os(), ARCH)?;
             anyhow::Ok(Some(platform.artifacts(&app, &mut warnings)?))
         };

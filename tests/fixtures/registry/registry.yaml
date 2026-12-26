@@ -30,10 +30,11 @@ packages:
         format: zip
         files:
           - name: claude-desktop
-            src: Claude.app/Contents/MacOS/Claude
-            # In a folder of its own. Otherwise Contents/MacOS is on PATH, where `claude` would
-            # start this app and not the command-line program.
-            link: ../../../bin/claude-desktop
+            # Not the program in it. Otherwise Contents/MacOS is on PATH, where `claude` would
+            # start this app and not the command-line program. reel makes the command work
+            # (reel.toml).
+            src: Claude.app
+            link: bin/claude-desktop
     version_constraint: Version in []
     version_overrides:
       - version_constraint: Version in ["claude-desktop-20.3155.1"]

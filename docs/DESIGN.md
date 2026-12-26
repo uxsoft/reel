@@ -394,9 +394,11 @@ in July 2026, so `codex-desktop` installs that app, and its launcher says "ChatG
 `vendor.toml` next to the recipe tells the watcher and the scan where the vendor publishes: the apt repository with its
 pinned signing key, the macOS feed, and the Apple team that signs the app.
 
-The commands are `claude-desktop` and `codex-desktop`, because `claude` and `codex` are the command-line programs. On macOS the
-recipe also moves the command out of the bundle with `link`. Otherwise mise would put `Claude.app/Contents/MacOS` on `PATH`, and on a disk
-that ignores case, `claude` would start the desktop app.
+The commands are `claude-desktop` and `codex-desktop`, because `claude` and `codex` are the command-line programs. On macOS,
+naming the program in the recipe would put `Claude.app/Contents/MacOS` on `PATH`, and on a disk that ignores case, `claude` would
+start the desktop app. So the recipe names the whole app (`src: Claude.app`, `link: bin/claude-desktop`). mise then makes a link to the
+app in `bin`, and reel replaces it with a script that starts the program (`macos.command`). A link to the program wouldn't do:
+both apps look for their files from the path they were started with, and fail (tested on macOS 26).
 
 ### 5.6 Sidecar schema (`reel.toml`)
 
@@ -411,6 +413,7 @@ that ignores case, `claude` would start the desktop app.
 | `linux.icons[]` | `{src \| registry_file, size, name}`. `size` is `scalable` or `NxN`. |
 | `linux.icon_tree` | A hicolor-style tree. reel copies its app icons, `<size>/apps/*.{png,svg,xpm}`, and skips everything else, such as `index.theme`. An icon in `linux.icons` wins over one of the same name and size in the tree, whatever its format. |
 | `macos.app` | Path in the install dir of the `.app` bundle. |
+| `macos.command` | `{file, program}`: `file` is the path in the install dir of the link that mise made for the command, and `program` the path of the program in the app. reel replaces the link with a script that starts the program. For apps that can't be started through a link. Needs reel 0.2.0. |
 | `scan.version_args` | Arguments that make the program print something and exit with 0 without opening a window, e.g. `["--version"]`. The smoke test starts the program with them (§7.2). The reel helper ignores `[scan]`. |
 | `watch.prerelease` | `true` lets the release watcher propose upstream pre-releases (§7.1). The reel helper ignores `[watch]`. |
 
@@ -642,6 +645,7 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
    - The package's scripts never run. They would add an apt repository and change system files.
    - reel refuses a package with paths or links that lead out of the folder, with device files, or with more than 8 GB or 200,000
      files, and drops setuid bits. The app is then skipped with an error, like one with a broken sidecar.
+   - **A command** (`macos.command`, macOS only) is written now, as a script in the place of mise's link. The app itself isn't changed.
 4. Desired state = the set of files to place for each tool's active version.
    - **Linux**:
      - Write `~/.local/share/applications/<app_id>.desktop`, with `Exec`/`TryExec` rewritten to absolute paths
