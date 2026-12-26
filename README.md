@@ -9,7 +9,7 @@ removal (`mise prune`), through its `aqua:` backend. reel adds two things:
 - **[reel-registry](https://github.com/uxsoft/reel-registry)** is an aqua registry of desktop apps and a few terminal
   programs. Its CI scans every upstream release before it can be installed, and builds the platforms upstream doesn't ship.
 - **`reel`** is a small Rust helper that a mise hook runs. It creates and removes `.desktop` files and icons on Linux,
-  and copies `.app` bundles into `~/Applications` on macOS.
+  and copies `.app` bundles into `~/Applications` on macOS. It also unpacks `.deb` packages, which mise can't.
 
 ## Install
 
@@ -41,6 +41,48 @@ mc
 
 `aqua:mc-rs` takes over the `mc` command from Midnight Commander and the MinIO client: where mise is active, `mc` starts
 mc-rs, also in scripts you run from there. If you need one of those as `mc`, don't install mc-rs this way.
+
+### Claude and Codex
+
+```sh
+mise use -g aqua:claude-desktop       # Claude, with Claude Code and Cowork
+mise use -g aqua:codex-desktop        # Codex, which OpenAI ships as part of the ChatGPT app
+```
+
+They need reel 0.2.0 or newer. `reel --version` shows yours, and `mise upgrade aqua:reel` updates it.
+
+- **Codex appears as "ChatGPT"** in the launcher. Since July 2026 OpenAI no longer has a separate Codex app.
+- **The commands are `claude-desktop` and `codex-desktop`.** `claude` and `codex` stay the command-line programs.
+- **They come straight from Anthropic and OpenAI.** On Linux mise downloads the vendor's `.deb`, and reel unpacks it into mise's
+  folder. The package's scripts don't run, so it adds no apt repository and needs no `sudo`.
+- **System libraries aren't installed for you**, as `apt` would do. Most desktops have them (GTK 3, NSS, ALSA, libsecret). If an
+  app doesn't start, run its command in a terminal to see what is missing. Cowork in Claude also needs QEMU: on Ubuntu,
+  `qemu-system-x86`, `ovmf` and `virtiofsd`.
+- **On macOS both apps update themselves**, also to versions that reel-registry hasn't scanned.
+- **The Linux versions are previews.** Anthropic supports Ubuntu 22.04+ and Debian 12+, OpenAI Ubuntu 24.04+, Debian 13, Fedora
+  and Arch.
+
+### Ubuntu
+
+Ubuntu 23.10 and newer blocks the sandbox of Chromium-based apps outside the system folders, so Claude and Codex may not start.
+`reel doctor` tells you if that applies to you. Pop!_OS isn't affected. Allow the two apps once:
+
+```sh
+sudo tee /etc/apparmor.d/reel-apps >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile reel-apps @{HOME}/.local/share/mise/installs/aqua-*-desktop/*/deb/usr/lib/{claude-desktop/claude-desktop,chatgpt/ChatGPT} flags=(unconfined) {
+  userns,
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/reel-apps
+```
+
+These files are in your home folder, so any program you run could replace them and get the same permission. If you moved
+mise's folder with `MISE_DATA_DIR`, change the path.
+
+## Versions and removal
 
 If mise finds no version, the newest release is less than 24 hours old. Then name the version, as described below.
 
@@ -84,7 +126,7 @@ Set `REEL_REGISTRY` to a URL or a local folder to use another registry.
 ### End-to-end tests
 
 `tests/e2e.sh` installs, upgrades and removes the apps with the real mise. CI runs it on Ubuntu, Arch and macOS
-(`e2e.yml`). To run it on Linux, give it an empty home folder. It needs `desktop-file-validate` and downloads about 300 MB:
+(`e2e.yml`). To run it on Linux, give it an empty home folder. It needs `desktop-file-validate` and downloads about 500 MB:
 
 ```sh
 mise exec -- cargo build

@@ -366,7 +366,39 @@ name = "steam-in-rust"
 app = "SteamInRust.app"
 ```
 
-### 5.5 Sidecar schema (`reel.toml`)
+### 5.5 Apps that aren't on GitHub: Claude and Codex
+
+`anthropic/claude-desktop` and `openai/codex-desktop` come from their vendors' own servers. OpenAI merged Codex into the ChatGPT app
+in July 2026, so `codex-desktop` installs that app, and its launcher says "ChatGPT". Three things differ from the other recipes:
+
+- **Versions.** mise can list versions only from GitHub. For each new version, the watcher publishes a release in
+  reel-registry, tagged `claude-desktop-<version>` or `codex-desktop-<version>`. It holds one file, `SHA256SUMS`, and nothing of the
+  vendor's, because these apps are proprietary. The recipe names reel-registry as its repo, with a `version_prefix`, and has
+  `type: http` with the vendor's URL. mise checks the download against our `SHA256SUMS`. So these two are better protected
+  than the GitHub apps: if a vendor replaces the file of an approved version, the install fails.
+- **`.deb` on Linux.** mise can't unpack this format. The recipe has `format: raw`, so mise saves the package under the command's
+  name, and reel unpacks it (`[linux.deb]`, §8.2). Until reel has run, the command doesn't work.
+- **URLs with a hash.** The URL of Claude's macOS zip holds a different hash for every version. It is a template variable
+  (`vars`), and `approve.yml` adds one `version_overrides` entry per approved version that sets it. The list at the top of such
+  a recipe is always empty.
+
+```yaml
+    version_constraint: Version in []
+    version_overrides:
+      - version_constraint: Version in ["claude-desktop-20.3155.1"]
+        vars:
+          - name: macos_build
+            default: 36341367c8cb1f07dc05a61b28902830e86018f4
+```
+
+`vendor.toml` next to the recipe tells the watcher and the scan where the vendor publishes: the apt repository with its
+pinned signing key, the macOS feed, and the Apple team that signs the app.
+
+The commands are `claude-desktop` and `codex-desktop`, because `claude` and `codex` are the command-line programs. On macOS the
+recipe also moves the command out of the bundle with `link`. Otherwise mise would put `Claude.app/Contents/MacOS` on `PATH`, and on a disk
+that ignores case, `claude` would start the desktop app.
+
+### 5.6 Sidecar schema (`reel.toml`)
 
 | Key | Meaning |
 |---|---|
@@ -375,6 +407,7 @@ app = "SteamInRust.app"
 | `linux.desktop.template` + `substitute` | Path in the install dir of a template with `@KEY@` placeholders. |
 | `linux.desktop.registry_file` | A file in the registry next to the sidecar. |
 | `linux.desktop.exec` | Overrides the program path in every `Exec`/`TryExec` (arguments such as `%f` are kept). The program in `Exec` must have the same file name: a wrapper such as `sh -c` or `gamemoderun`, or another program, is an error. For those, use `registry_file` with the right `Exec`. Needed unless the file already names an absolute path in the install dir. |
+| `linux.deb` | `{file, program}`: `file` is the name under which mise saved a `.deb`, and `program` the path of the program in the package. reel unpacks the package into `deb/` in the install dir, so the other paths start with `deb/`. Needs reel 0.2.0: older versions skip the app with an error. |
 | `linux.icons[]` | `{src \| registry_file, size, name}`. `size` is `scalable` or `NxN`. |
 | `linux.icon_tree` | A hicolor-style tree. reel copies its app icons, `<size>/apps/*.{png,svg,xpm}`, and skips everything else, such as `index.theme`. An icon in `linux.icons` wins over one of the same name and size in the tree, whatever its format. |
 | `macos.app` | Path in the install dir of the `.app` bundle. |
@@ -492,6 +525,9 @@ marks every run as failed until the recipe changes.
   of the previous build already exists. So scan waits until the release's `build.json` (§6) names the candidate's
   `commit`, checks every archive against its digests, and records those digests. `approve.yml` merges only if the
   release still has the recorded digests and the PR's head commit is the one that was scanned.
+- **Vendor apps** (§5.5). The watcher checks the signature of the vendor's apt index against the pinned key, reads the macOS feed, and
+  takes the newest version that both platforms have. It downloads both files, publishes the release with their
+  `SHA256SUMS`, and opens the PR. The `commit` in the candidate file is the one of reel-registry that the release is tagged at.
 - **Rate limits.** Upstream responses are cached between runs and requested conditionally. A 304 is free. GitHub
   hashes the token into its ETags and `GITHUB_TOKEN` is new in every run, so the watcher derives the ETag from the cached
   body. If GitHub changes that formula, requests answer 200 again and the run logs a warning.
@@ -513,6 +549,11 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 | osv-scanner, cargo audit | never | advisories are recorded: warn |
 | OpenSSF Scorecard | never | score recorded |
 
+- **Vendor apps** (§5.5). The checksum check compares the files with our own `SHA256SUMS`, and for the `.deb` also with the signed apt index at the time of the
+  release. On macOS the smoke test requires a signature by the vendor's Apple team. osv-scanner, cargo audit and Scorecard only
+  warn that the source is closed.
+- **Large files.** VirusTotal takes files of up to 650 MB. Of a larger archive, such as ChatGPT for macOS, the scan uploads the unpacked contents
+  in several zip files below that limit, and says so in the record.
 - **Failing closed.** A blocking check that didn't run counts as failed. ClamAV and YARA first have to detect a test file.
 - **CVEs only warn.** Most findings are in dependencies whose vulnerable code an app may never reach, and the fix is often a
   major version away. Blocking would keep users on older versions, which usually have the same problem.
@@ -578,7 +619,7 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 |---|---|
 | `reel desktop sync` | Brings the desktop integration in line with what mise has installed. Safe to run any number of times. The hooks call it. |
 | `reel setup` | Adds `aqua.registries`, `aqua.registry_cache_ttl` and the hooks to the global mise config (`toml_edit`). Leaves what is already there, including another cache time. |
-| `reel doctor` | Checks: registry configured, hooks present, mise really uses that config (`mise settings get aqua.registries`; `mise trust --show` leaves out the global config, which is always trusted), mise looks for registry changes at least hourly, `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
+| `reel doctor` | Checks: registry configured, hooks present, mise really uses that config (`mise settings get aqua.registries`; `mise trust --show` leaves out the global config, which is always trusted), mise looks for registry changes at least hourly, `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`), and whether Ubuntu's AppArmor blocks the sandbox of an app from a `.deb` (§10). |
 | `reel list` | Lists the desktop entries and apps reel manages, and which tool each belongs to. |
 
 ### 8.2 `reel desktop sync` algorithm
@@ -594,6 +635,12 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 3. For every resolved package, look up `pkgs/<owner>/<repo>/reel.toml`. Sidecars are fetched from
    `https://raw.githubusercontent.com/uxsoft/reel-registry/main/…` and cached in `~/.cache/reel/` (ETag). They are
    checked against the schema, and every path is resolved and confined to its allowed root.
+   - **A `.deb`** (`linux.deb`, Linux only) is unpacked now, into the folder `deb` in the install dir. Then reel replaces the file that
+     mise saved with a link to the program, so the command works and the disk space is freed. That comes last, so an
+     interrupted run is simply repeated. Everything stays in the install dir, and `mise prune` removes it.
+   - The package's scripts never run. They would add an apt repository and change system files.
+   - reel refuses a package with paths or links that lead out of the folder, with device files, or with more than 8 GB or 200,000
+     files, and drops setuid bits. The app is then skipped with an error, like one with a broken sidecar.
 4. Desired state = the set of files to place for each tool's active version.
    - **Linux**:
      - Write `~/.local/share/applications/<app_id>.desktop`, with `Exec`/`TryExec` rewritten to absolute paths
@@ -697,7 +744,7 @@ decided the same way.
 
 ### 8.3 Implementation
 - Rust 2024, single binary. Crates: `clap`, `serde`, `serde_json`, `toml`, `toml_edit`, `jiff` (durations, like mise), `reqwest` (rustls, blocking),
-  `sha2`, `anyhow`, `fs4` (lock), `tempfile`, `semver`, `serde-saphyr` (YAML), `plist` (reading `Info.plist` on macOS).
+  `tar`, `flate2`, `lzma-rust2`, `ruzstd` (`.deb` packages), `sha2`, `anyhow`, `fs4` (lock), `tempfile`, `semver`, `serde-saphyr` (YAML), `plist` (reading `Info.plist` on macOS).
 - `~/.cache`, `~/.local/state` and `~/.config` are used on macOS too (or the XDG variables), so not the `directories` crate.
 - `ci.yml` runs the tests on Ubuntu and on two macOS versions (arm64). On macOS it also installs, starts and removes disktree with the
   real mise and reel-registry (`tests/macos-e2e.sh`).
@@ -741,7 +788,10 @@ Not covered:
 - What an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub itself.
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
-- **An app that updates itself.** On macOS, SteamInRust downloads new releases from upstream and installs them at the next
+- **Vendors' own servers.** For Claude and Codex, the watcher trusts the vendor's apt signing key, which is pinned in the recipe.
+  The macOS feeds aren't signed as a whole, so there the scan checks that Apple's signature names the vendor's team.
+  Their source is closed, so nothing checks their dependencies.
+- **An app that updates itself.** Claude and Codex do this on macOS, but not on Linux. On macOS, SteamInRust, for example, downloads new releases from upstream and installs them at the next
   start, by default and without waiting for our scan. mise keeps showing the old version. On Linux it only announces them.
   The sync recognises such an app by its bundle ID, so it still goes away when the user removes it (§8.2, step 5).
 
@@ -755,6 +805,10 @@ Not covered:
   0.1.0 doesn't set it yet.
 - **mise doesn't verify the attestations of gap builds.** It ignores `github_artifact_attestations.repository` (§6), so on the
   client only the checksum protects them. Fixing that needs a change in mise.
+- **AppArmor on Ubuntu.** Since 23.10, Ubuntu lets only programs with an AppArmor profile create user namespaces, which the sandbox of
+  Chromium-based apps needs. The vendors' packages bring a profile or a setuid helper for `/usr`, and neither works in a home folder. reel can't fix that
+  without `sudo`, and doesn't switch the sandbox off. `reel doctor` warns, and the README has a profile to install once.
+- **Libraries of a `.deb`** aren't installed, as reel ignores the package's dependencies. The README lists them.
 - **Hooks during `mise prune`**: the global `postuninstall` hook fires on prune, on Linux and macOS. `e2e.yml` keeps checking this:
   after `mise prune` it runs no sync by hand, and the app's files must be gone. So no fallback is needed.
 - **Running apps**: `mise prune` keeps a version that is still running, and runs no hook if it removes nothing. The launcher

@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use crate::{
     confine::{TreeFile, check_relative, confine, confine_tree, has_parent},
+    deb,
     mise::InstalledTool,
     registry::{Package, Registry},
     version::strip_v,
@@ -36,10 +37,21 @@ pub struct Sidecar {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Linux {
+    deb: Option<Deb>,
     desktop: Option<Desktop>,
     #[serde(default)]
     icons: Vec<Icon>,
     icon_tree: Option<String>,
+}
+
+/// A `.deb` that mise saved without unpacking it. See [`deb::unpack`].
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Deb {
+    /// The name in the install dir under which mise saved the package.
+    file: String,
+    /// The path of the program in the package.
+    program: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +93,9 @@ impl Sidecar {
             "neither [linux] nor [macos] is set"
         );
         if let Some(linux) = &self.linux {
+            if let Some(deb) = &linux.deb {
+                deb.validate().context("linux.deb")?;
+            }
             if let Some(desktop) = &linux.desktop {
                 desktop.validate().context("linux.desktop")?;
             }
@@ -96,6 +111,18 @@ impl Sidecar {
             ensure!(macos.app.ends_with(".app"), "macos.app must end in .app");
         }
         Ok(())
+    }
+}
+
+impl Deb {
+    fn validate(&self) -> Result<()> {
+        check_name(&self.file)?;
+        ensure!(
+            !self.file.starts_with('.') && self.file != deb::FOLDER,
+            "the file can't be called {:?}",
+            self.file
+        );
+        check_install_path(&self.program)
     }
 }
 
@@ -363,6 +390,19 @@ impl Resolver<'_> {
 }
 
 impl Sidecar {
+    /// Unpacks the app if mise couldn't. This has to come before [`Self::resolve`].
+    pub fn unpack(&self, tool: &InstalledTool, os: Os, arch: &str) -> Result<()> {
+        let Some(package) = self.linux.as_ref().and_then(|linux| linux.deb.as_ref()) else {
+            return Ok(());
+        };
+        if os != Os::Linux {
+            return Ok(());
+        }
+        let variables = [("version", strip_v(&tool.version)), ("arch", arch)];
+        let program = expand(&package.program, &variables)?;
+        deb::unpack(&tool.install_path, &package.file, &program)
+    }
+
     /// Finds the files of the installed version. Only the section for `os` is looked at, because
     /// the files of the other one aren't installed.
     pub fn resolve(
@@ -533,6 +573,12 @@ mod tests {
         for body in [
             "",
             "[linux.desktop]\nexec = '{install_dir}/x'",
+            "[linux.deb]\nfile = 'x'",
+            "[linux.deb]\nfile = 'a/x'\nprogram = 'usr/bin/x'",
+            "[linux.deb]\nfile = 'deb'\nprogram = 'usr/bin/x'",
+            "[linux.deb]\nfile = '..'\nprogram = 'usr/bin/x'",
+            "[linux.deb]\nfile = 'x'\nprogram = '/usr/bin/x'",
+            "[linux.deb]\nfile = 'x'\nprogram = 'usr/../../x'",
             "[linux.desktop]\ntemplate = 'a.in'",
             "[linux.desktop]\nfile = 'a'\nexec = '{install_dir}/../x'",
             "[linux.desktop]\nfile = 'a'\nexec = '{install_dir}/a b'",

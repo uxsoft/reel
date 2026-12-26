@@ -40,6 +40,20 @@ For **disktree**, **Girard** and **Steam in Rust**:
 
 Then close all three.
 
+### Claude and Codex
+
+They are large: about 730 MB to download and 2.3 GB on the disk. They need reel 0.2.0.
+
+```sh
+mise use -g aqua:claude-desktop aqua:codex-desktop
+```
+
+1. Are **Claude** and **ChatGPT** in the launcher with their icons, and do their windows open?
+2. Claude: does signing in come back from the browser to the app? That tests the `claude://` links.
+3. Do `claude` and `codex` in a terminal still start the command-line programs, if you have them?
+
+To remove them, close them, delete their lines from the config, and run `mise prune aqua:claude-desktop aqua:codex-desktop`.
+
 ## 4. New login
 
 Only if `hicolor` didn't exist in step 1 and icons were missing in step 3. Save your work, log out and in again, and repeat

@@ -1,0 +1,17 @@
+# Desktop integration for Claude Desktop. mise can't unpack a .deb, so it saves the package
+# under the command's name, and reel unpacks it into deb/.
+app_id = "com.anthropic.Claude"
+
+[linux]
+icon_tree = "deb/usr/share/icons/hicolor" # every size
+
+[linux.deb]
+file = "claude-desktop"
+program = "usr/bin/claude-desktop"
+
+[linux.desktop]
+file = "deb/usr/share/applications/com.anthropic.Claude.desktop"
+exec = "{install_dir}/deb/usr/bin/claude-desktop" # replaces the bare Exec=claude-desktop
+
+[macos]
+app = "Claude.app"

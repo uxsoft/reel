@@ -80,6 +80,7 @@ check_unrelated() {
 
 desktop_id() {
   case "$1" in
+    claude-desktop) echo com.anthropic.Claude ;;
     girard) echo dev.uxsoft.Girard ;;
     *) echo "$1" ;;
   esac
@@ -87,6 +88,7 @@ desktop_id() {
 
 bundle() {
   case "$1" in
+    claude-desktop) echo "$apps/Claude.app" ;;
     disktree) echo "$apps/disktree.app" ;;
     girard) echo "$apps/Girard.app" ;;
     steam-in-rust) echo "$apps/SteamInRust.app" ;;
@@ -140,7 +142,7 @@ check_gone() {
     return
   fi
   id=$(desktop_id "$name")
-  left=$(find "$applications" "$icons" -name "$id*" ! -name "*.cache")
+  left=$(find "$applications" "$icons" \( -name "$id*" -o -name "$name*" \) ! -name "*.cache")
   [ -z "$left" ] || fail "left over from $name: $left"
 }
 
@@ -232,6 +234,23 @@ fixture() {
   output=$(reel doctor) || fail "reel doctor found an error"
   echo "$output"
   contains "$output" "tobi/disktree is configured as aqua:disktree and aqua:tobi/disktree" || fail "reel doctor doesn't warn"
+  check_unrelated
+
+  say "an app from a .deb, or a zip on macOS"
+  add_tool aqua:claude-desktop 20.3155.1
+  mise install
+  check_app claude-desktop 20.3155.1
+  check_on_path claude-desktop
+  output=$(eval "$(mise env -s bash)" && command -v claude || true)
+  case "$output" in "$installs"/*claude-desktop*) fail "claude starts the desktop app: $output" ;; esac
+  if [ "$os" = Linux ]; then
+    [ -L "$installs/aqua-claude-desktop/20.3155.1/claude-desktop" ] || fail "the .deb wasn't replaced by a link"
+  fi
+  remove_tool aqua:claude-desktop
+  mise prune
+  [ ! -e "$installs/aqua-claude-desktop/20.3155.1" ] || fail "mise prune kept claude-desktop"
+  check_gone claude-desktop
+  check_app disktree 0.11.0
   check_unrelated
 
   # Only the postuninstall hook can clean up here, so this also tests that mise runs it.

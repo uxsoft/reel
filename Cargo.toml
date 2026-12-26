@@ -1,6 +1,6 @@
 [package]
 name = "reel"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Desktop integration for apps that mise installs from reel-registry"
@@ -11,18 +11,25 @@ publish = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+flate2 = "1"
 fs4 = "1"
 jiff = { version = "1", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
 plist = "1"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
+ruzstd = "0.9"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3"
 serde_json = "1"
 sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 tempfile = "3"
 toml = "1"
 toml_edit = "0.25"
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.27", default-features = false, features = ["encoder"] }
 
 [profile.release]
 strip = true

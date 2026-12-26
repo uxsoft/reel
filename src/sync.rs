@@ -57,9 +57,9 @@ pub fn sync(
             let Some(text) = registry.sidecar(&item.package)? else {
                 return Ok(None);
             };
-            let app = Sidecar::parse(&text)
-                .context("invalid reel.toml")?
-                .resolve(&item.tool, &item.package, registry, platform.os(), ARCH)?;
+            let sidecar = Sidecar::parse(&text).context("invalid reel.toml")?;
+            sidecar.unpack(&item.tool, platform.os(), ARCH)?;
+            let app = sidecar.resolve(&item.tool, &item.package, registry, platform.os(), ARCH)?;
             anyhow::Ok(Some(platform.artifacts(&app, &mut warnings)?))
         };
         let result = artifacts();
@@ -229,6 +229,52 @@ mod tests {
         assert_eq!(report.removed, [world.platform.root.join("one.desktop")]);
         assert_eq!(world.read("one.desktop"), None);
         assert_eq!(world.store.load().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_deb_is_unpacked_first() {
+        use tar::EntryType::Regular;
+        let world = World::new(Os::Linux);
+        world.write(
+            "registry/pkgs/o/one/reel.toml",
+            "app_id = 'one'
+[linux.deb]
+file = 'one'
+program = 'usr/bin/one'
+[linux.desktop]
+file = 'deb/usr/share/one.desktop'
+[macos]
+app = 'one.app'",
+        );
+        let one = world.install("aqua:one", "1.0");
+        let package = crate::deb::testing::deb(&[
+            ("./usr/bin/one", Regular, 0o755, "program"),
+            ("./usr/share/one.desktop", Regular, 0o644, "Name=one\n"),
+        ]);
+        let saved = one.install_path.join("one");
+
+        // A damaged download stops only this app.
+        fs::write(&saved, &package[..100]).unwrap();
+        let two = world.install("aqua:two", "1.0");
+        let report = world.sync(&[one.clone(), two.clone()]);
+        assert_eq!((report.errors.len(), report.placed.len()), (1, 1));
+
+        fs::write(&saved, &package).unwrap();
+        for _ in 0..2 {
+            assert_quiet(&world.sync(&[one.clone(), two.clone()]));
+            assert!(world.read("one.desktop").unwrap().contains("Name=one"));
+            assert_eq!(fs::read_to_string(&saved).unwrap(), "program");
+        }
+        assert_eq!(world.sync(&[two]).removed.len(), 1);
+
+        // On macOS the section doesn't count.
+        let world = World::new(Os::Macos);
+        let one = world.install("aqua:one", "1.0");
+        world.write(
+            "registry/pkgs/o/one/reel.toml",
+            "app_id = 'one'\n[linux.deb]\nfile = 'one'\nprogram = 'x'\n[macos]\napp = 'one.app'",
+        );
+        assert_quiet(&world.sync(&[one]));
     }
 
     #[test]

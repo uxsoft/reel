@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::{
+    deb,
     engine::{self, OnDisk},
     mise::{InstalledTool, Mise},
     paths::Paths,
@@ -13,6 +14,8 @@ use crate::{
     setup::{CACHE_TTL, HOOKS, Present, is_reel_registry},
     state::{Entry, Store},
 };
+
+const APPARMOR_PROFILE: &str = "etc/apparmor.d/reel-apps";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -93,9 +96,12 @@ pub fn run(paths: &Paths, store: &Store, registry: &Registry, platform: &dyn Pla
             .load()
             .and_then(|owned| Ok((owned, mise.installed()?)))
         {
-            Ok((owned, tools)) => checks.extend(entry_checks(&owned, &tools, |path| {
-                engine::inspect(platform, path)
-            })),
+            Ok((owned, tools)) => {
+                checks.extend(entry_checks(&owned, &tools, |path| {
+                    engine::inspect(platform, path)
+                }));
+                checks.extend(sandbox_check(&owned, &tools, Path::new("/")));
+            }
             Err(error) => checks.push(Check::error(format!("{error:#}"))),
         }
     }
@@ -255,6 +261,29 @@ fn entry_checks(
     checks
 }
 
+/// Ubuntu lets only programs with an AppArmor profile use the sandbox that Chromium-based apps
+/// need. A package's own profile doesn't cover the copy that reel unpacks.
+fn sandbox_check(owned: &[Entry], tools: &[InstalledTool], root: &Path) -> Option<Check> {
+    let restricted =
+        std::fs::read_to_string(root.join("proc/sys/kernel/apparmor_restrict_unprivileged_userns"))
+            .is_ok_and(|value| value.trim() == "1");
+    if !restricted || root.join(APPARMOR_PROFILE).exists() {
+        return None;
+    }
+    let apps: Vec<_> = tools
+        .iter()
+        .filter(|tool| owned.iter().any(|entry| entry.tool == tool.name))
+        .filter(|tool| deb::folder_of(&tool.install_path).is_some())
+        .map(|tool| tool.name.as_str())
+        .collect();
+    (!apps.is_empty()).then(|| {
+        Check::warning(format!(
+            "this system blocks the sandbox of {}, so they may not start. Add the AppArmor profile /{APPARMOR_PROFILE} once, see https://github.com/uxsoft/reel#ubuntu",
+            apps.join(" and ")
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,6 +362,52 @@ mod tests {
                 .contains("aqua:disktree and aqua:tobi/disktree")
         );
         assert_eq!(levels(&duplicate_checks(&index, &names[1..])), [Level::Ok]);
+    }
+
+    #[test]
+    fn sandbox() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let entry = Entry {
+            path: "/a/x.desktop".into(),
+            root: None,
+            kind: Kind::File,
+            hash: "h".into(),
+            package: "o/x".into(),
+            tool: "aqua:x".into(),
+            version: "1.0".into(),
+            bundle_id: None,
+            bundle_version: None,
+            pending: None,
+        };
+        let tool = InstalledTool {
+            name: "aqua:x".into(),
+            version: "1.0".into(),
+            install_path: root.join("install"),
+        };
+        let check = || {
+            sandbox_check(
+                std::slice::from_ref(&entry),
+                std::slice::from_ref(&tool),
+                root,
+            )
+        };
+        let setting = root.join("proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+        std::fs::create_dir_all(root.join("install/deb")).unwrap();
+        std::fs::create_dir_all(setting.parent().unwrap()).unwrap();
+        assert!(check().is_none());
+        std::fs::write(&setting, "0\n").unwrap();
+        assert!(check().is_none());
+        std::fs::write(&setting, "1\n").unwrap();
+        assert!(check().unwrap().message.contains("sandbox of aqua:x"));
+        // Not an app that reel manages, and one that didn't come as a .deb.
+        assert!(sandbox_check(&[], std::slice::from_ref(&tool), root).is_none());
+        std::fs::remove_dir(root.join("install/deb")).unwrap();
+        assert!(check().is_none());
+        std::fs::create_dir(root.join("install/deb")).unwrap();
+        std::fs::create_dir_all(root.join("etc/apparmor.d")).unwrap();
+        std::fs::write(root.join(APPARMOR_PROFILE), "").unwrap();
+        assert!(check().is_none());
     }
 
     #[test]
