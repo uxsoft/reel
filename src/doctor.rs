@@ -10,7 +10,7 @@ use crate::{
     paths::Paths,
     platform::Platform,
     registry::{Index, Registry, Source},
-    setup::{HOOKS, Present, is_reel_registry},
+    setup::{CACHE_TTL, HOOKS, Present, is_reel_registry},
     state::{Entry, Store},
 };
 
@@ -69,6 +69,7 @@ pub fn run(paths: &Paths, store: &Store, registry: &Registry, platform: &dyn Pla
                 &mise.registries(),
                 registry.source(),
             ));
+            checks.extend(cache_check(mise.registry_cache_ttl().as_deref()));
         }
         Err(error) => checks.push(Check::error(format!("{error:#}"))),
     }
@@ -139,6 +140,48 @@ fn config_checks(present: Result<Present>, effective: &[String], source: &Source
         }
     }));
     checks
+}
+
+/// Warns if mise uses a downloaded registry for more than an hour. `None` is mise's default, a week.
+fn cache_check(ttl: Option<&str>) -> Option<Check> {
+    const WHY: &str = "so newly approved versions, and withdrawals of bad ones, reach you late";
+    let Some(ttl) = ttl else {
+        return Some(Check::warning(format!(
+            "mise looks for registry changes only once a week, {WHY}. Run `reel setup`"
+        )));
+    };
+    (seconds(ttl)? > 3600).then(|| {
+        Check::warning(format!(
+            "mise looks for registry changes only every {ttl}, {WHY}. Set aqua.registry_cache_ttl to {CACHE_TTL:?}"
+        ))
+    })
+}
+
+/// Reads durations such as `90m`, `1 day` and `1h30m`. `None` for forms reel doesn't know.
+fn seconds(duration: &str) -> Option<u64> {
+    let mut rest = duration.trim();
+    let mut total = 0u64;
+    while !rest.is_empty() {
+        let (number, after) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit())?);
+        let after = after.trim_start();
+        let end = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        let (unit, after) = after.split_at(end);
+        let factor = match unit {
+            "s" | "sec" | "secs" | "second" | "seconds" => 1,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3600,
+            "d" | "day" | "days" => 86_400,
+            "w" | "week" | "weeks" => 7 * 86_400,
+            "mo" | "month" | "months" => 30 * 86_400,
+            "y" | "year" | "years" => 365 * 86_400,
+            _ => return None,
+        };
+        total = total.checked_add(number.parse::<u64>().ok()?.checked_mul(factor)?)?;
+        rest = after.trim_start();
+    }
+    (!duration.trim().is_empty()).then_some(total)
 }
 
 fn path_check(bin: &Path, path: &[PathBuf]) -> Check {
@@ -225,6 +268,7 @@ mod tests {
         let ours = [REGISTRY_URL.to_owned()];
         let all = Present {
             registry: true,
+            cache_ttl: true,
             hooks: [true; 2],
         };
         let check =
@@ -237,6 +281,25 @@ mod tests {
         let local = Source::Local("/r".into());
         let effective = ["file:///r".to_owned()];
         assert_eq!(config_checks(Ok(all), &effective, &local)[0].level, Fine);
+    }
+
+    #[test]
+    fn cache_time() {
+        for (ttl, warns) in [
+            (None, true),
+            (Some("1h"), false),
+            (Some("60 minutes"), false),
+            (Some("0s"), false),
+            (Some("1h30m"), true),
+            (Some("1 day"), true),
+            (Some("1w"), true),
+            // Forms reel can't read.
+            (Some("3600"), false),
+            (Some("PT2H"), false),
+            (Some(""), false),
+        ] {
+            assert_eq!(cache_check(ttl).is_some(), warns, "{ttl:?}");
+        }
     }
 
     #[test]

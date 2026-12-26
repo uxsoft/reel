@@ -15,6 +15,9 @@ use toml_edit::{
 use crate::{fsutil, paths::Paths};
 
 pub const REGISTRY_URL: &str = "https://github.com/uxsoft/reel-registry";
+/// How long mise may use a downloaded registry before it looks for a new one. Its default is a
+/// week, and approved or yanked versions would reach users that late.
+pub const CACHE_TTL: &str = "1h";
 pub const HOOK_COMMAND: &str = "reel desktop sync";
 pub const HOOKS: [&str; 2] = ["postinstall", "postuninstall"];
 
@@ -40,6 +43,8 @@ impl Outcome {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Present {
     pub registry: bool,
+    /// Any `aqua.registry_cache_ttl`: a value of the user's own is kept.
+    pub cache_ttl: bool,
     /// In the order of [`HOOKS`].
     pub hooks: [bool; 2],
 }
@@ -52,6 +57,7 @@ impl Present {
                 .with_context(|| format!("cannot read {}", file.display()))?;
             let one = Self::in_document(&parse(&text, file)?);
             all.registry |= one.registry;
+            all.cache_ttl |= one.cache_ttl;
             for (all, one) in all.hooks.iter_mut().zip(one.hooks) {
                 *all |= one;
             }
@@ -69,12 +75,13 @@ impl Present {
             registry: get(&["settings", "aqua", "registries"])
                 .and_then(Item::as_array)
                 .is_some_and(|list| list.iter().filter_map(Value::as_str).any(is_reel_registry)),
+            cache_ttl: get(&["settings", "aqua", "registry_cache_ttl"]).is_some(),
             hooks: HOOKS.map(|hook| get(&["hooks", hook]).is_some_and(runs_sync)),
         }
     }
 
     fn is_complete(self) -> bool {
-        self.registry && self.hooks == [true; 2]
+        self.registry && self.cache_ttl && self.hooks == [true; 2]
     }
 }
 
@@ -151,6 +158,11 @@ pub fn run(paths: &Paths) -> Result<Outcome> {
             .added
             .push(format!("aqua.registries: {REGISTRY_URL}"));
     }
+    if !present.cache_ttl {
+        outcome
+            .added
+            .push(format!("aqua.registry_cache_ttl: {CACHE_TTL}"));
+    }
     for (hook, present) in HOOKS.iter().zip(present.hooks) {
         if !present {
             outcome.added.push(format!("{hook} hook: {HOOK_COMMAND}"));
@@ -162,10 +174,15 @@ pub fn run(paths: &Paths) -> Result<Outcome> {
 /// Adds what isn't `present` yet.
 fn edit(text: &str, present: Present) -> Result<String> {
     let mut doc: DocumentMut = text.parse().context("invalid TOML")?;
-    if !present.registry {
+    if !present.registry || !present.cache_ttl {
         let settings = child(doc.as_table_mut(), "settings", false)?;
         let aqua = child(settings, "aqua", true)?;
-        add_registry(aqua)?;
+        if !present.registry {
+            add_registry(aqua)?;
+        }
+        if !present.cache_ttl {
+            aqua.insert("registry_cache_ttl", value(CACHE_TTL));
+        }
     }
     for (hook, present) in HOOKS.iter().zip(present.hooks) {
         if !present {
@@ -178,7 +195,9 @@ fn edit(text: &str, present: Present) -> Result<String> {
         .map(|doc| Present::in_document(&doc))
         .context("the result would be invalid TOML")?;
     ensure!(
-        check.registry >= !present.registry && (0..2).all(|i| check.hooks[i] >= !present.hooks[i]),
+        check.registry >= !present.registry
+            && check.cache_ttl >= !present.cache_ttl
+            && (0..2).all(|i| check.hooks[i] >= !present.hooks[i]),
         "the settings couldn't be added. Add them by hand, see docs/DESIGN.md §3"
     );
     Ok(result)
@@ -321,6 +340,7 @@ mod tests {
             setup(""),
             r#"[settings]
 aqua.registries = ["https://github.com/uxsoft/reel-registry"]
+aqua.registry_cache_ttl = "1h"
 
 [hooks]
 postinstall = "reel desktop sync"
@@ -349,6 +369,7 @@ node = "24" # LTS
 [settings]
 experimental = true # yes
 aqua.registries = ["https://github.com/uxsoft/reel-registry"]
+aqua.registry_cache_ttl = "1h"
 
 [hooks]
 postinstall = "reel desktop sync"
@@ -373,6 +394,20 @@ postuninstall = "reel desktop sync"
         ] {
             let edited = setup(text);
             assert_eq!(edited.contains("file:///x"), text.contains("file:///x"));
+        }
+    }
+
+    #[test]
+    fn an_existing_cache_time_is_kept() {
+        for text in [
+            "settings.aqua.registry_cache_ttl = '1d' # mine\n",
+            "[settings]\naqua.registry_cache_ttl = '1d' # mine\n",
+            "[settings]\naqua = { registry_cache_ttl = '1d' } # mine\n",
+            "[settings.aqua] # mine\nregistry_cache_ttl = '1d'\n",
+        ] {
+            let edited = setup(text);
+            assert!(edited.contains("registry_cache_ttl = '1d'"), "{edited}");
+            assert_eq!(edited.matches("registry_cache_ttl").count(), 1, "{edited}");
         }
     }
 
@@ -452,6 +487,7 @@ aqua.registries = [
         ));
         assert!(complete(
             "settings.aqua.registries = ['https://github.com/uxsoft/reel-registry']
+settings.aqua.registry_cache_ttl = '1d'
 [hooks]
 postinstall = ['x', { run = 'reel desktop sync' }]
 [[hooks.postuninstall]]
@@ -470,7 +506,7 @@ run = ['x', '~/bin/reel desktop sync']"
         let temp = tempfile::tempdir().unwrap();
         let paths = paths(temp.path());
         let config = paths.mise_main_config();
-        assert_eq!(run(&paths).unwrap().added.len(), 3);
+        assert_eq!(run(&paths).unwrap().added.len(), 4);
         assert_eq!(fs::read_to_string(&config).unwrap(), setup(""));
 
         let text = "# hi\n[tools] # tools\nnode   =   '24'\n[hooks]\npostinstall='x' # x\n";
@@ -519,7 +555,7 @@ run = ['x', '~/bin/reel desktop sync']"
             "[hooks]\npostinstall = 'reel desktop sync'\n",
         )
         .unwrap();
-        assert_eq!(run(&paths).unwrap().added.len(), 2);
+        assert_eq!(run(&paths).unwrap().added.len(), 3);
         let text = fs::read_to_string(paths.mise_main_config()).unwrap();
         assert!(!text.contains("postinstall ="), "{text}");
         assert!(run(&paths).unwrap().added.is_empty());

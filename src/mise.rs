@@ -170,6 +170,17 @@ impl Mise {
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default()
     }
+
+    /// How long mise uses a downloaded registry, such as `1h`. `None` if it isn't set, which mise
+    /// reports as an error.
+    pub fn registry_cache_ttl(&self) -> Option<String> {
+        self.output(
+            &["settings", "get", "aqua.registry_cache_ttl"],
+            Stdio::null(),
+        )
+        .ok()
+        .map(|value| value.trim().to_owned())
+    }
 }
 
 #[cfg(test)]
