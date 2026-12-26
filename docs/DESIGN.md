@@ -71,6 +71,7 @@ reel setup                       # edits ~/.config/mise/config.toml, see below
 ```toml
 [settings]
 aqua.registries = ["https://github.com/uxsoft/reel-registry"]
+aqua.registry_cache_ttl = "1h"   # mise's default is a week, see §10
 
 [hooks]
 postinstall   = "reel desktop sync"
@@ -198,7 +199,7 @@ reel recipe ends with this pattern. **Only the CI bot edits the constraints.**
 
 `policy/reel/allowlist.rego` enforces all of this in lint, and that no yanked tag is still on the list.
 
-Until CI approves a new upstream release, usually within about an hour, `latest` resolves to the previous approved
+Until CI approves a new upstream release and mise sees the approval (§10), `latest` resolves to the previous approved
 version, and asking for the new one explicitly fails. This is on purpose. Recipes that use `version_overrides` for real format changes keep those entries above the
 catch-all, and these entries need the same explicit list of tags, because they install something too.
 
@@ -565,8 +566,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 | Command | Purpose |
 |---|---|
 | `reel desktop sync` | Brings the desktop integration in line with what mise has installed. Safe to run any number of times. The hooks call it. |
-| `reel setup` | Adds `aqua.registries` + hooks to the global mise config (`toml_edit`). Does nothing if they're already there. |
-| `reel doctor` | Checks: registry configured, hooks present, mise really uses that config (`mise settings get aqua.registries`; `mise trust --show` leaves out the global config, which is always trusted), `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
+| `reel setup` | Adds `aqua.registries`, `aqua.registry_cache_ttl` and the hooks to the global mise config (`toml_edit`). Leaves what is already there, including another cache time. |
+| `reel doctor` | Checks: registry configured, hooks present, mise really uses that config (`mise settings get aqua.registries`; `mise trust --show` leaves out the global config, which is always trusted), mise looks for registry changes at least hourly, `~/.local/bin` on PATH, desktop cache tools present, orphaned entries, apps that updated themselves past mise's version, and the same app configured under both its short and long name (`aqua:disktree` and `aqua:tobi/disktree`). |
 | `reel list` | Lists the desktop entries and apps reel manages, and which tool each belongs to. |
 
 ### 8.2 `reel desktop sync` algorithm
@@ -689,8 +690,13 @@ decided the same way.
 - `~/.cache`, `~/.local/state` and `~/.config` are used on macOS too (or the XDG variables), so not the `directories` crate.
 - `ci.yml` runs the tests on Ubuntu and on two macOS versions (arm64). On macOS it also installs, starts and removes disktree with the
   real mise and reel-registry (`tests/macos-e2e.sh`).
+- `e2e.yml` runs `tests/e2e.sh` in `ubuntu:22.04` and `archlinux` containers and on `macos-15`: bootstrap, install, upgrade,
+  removal, an unapproved version, one app under two names, and mise without reel-registry. It uses the registry in
+  `tests/fixtures/registry`, so approvals in the real one don't change the result. Every week it also follows the README with the
+  real reel-registry. What needs a desktop session is checked by hand (`docs/manual-desktop-test.md`).
 - `REEL_REGISTRY` (a URL or a local path) replaces the registry, for tests.
-- No network access except fetching `registry.yaml`, the sidecars and the files they name. No script execution. Paths are canonicalized and confined.
+- No network access except fetching `registry.yaml`, the sidecars and the files they name. If the server is briefly
+  unavailable (such as status 503), reel tries again up to 3 times per run. No script execution. Paths are canonicalized and confined.
 - **Releases.** Pushing a tag `v<version>` starts `release.yml`. It builds `x86_64-unknown-linux-gnu` (on `ubuntu-22.04`, so
   glibc 2.35) and `aarch64-apple-darwin` (on `macos-15`, signed ad hoc by the linker). The build jobs can only read. A separate
   job writes `SHA256SUMS`, attests every archive and publishes the release. The archives are
@@ -733,10 +739,17 @@ Not covered:
 - **`latest` lags** behind upstream by the length of the scan pipeline (target under an hour), and by at least 24 hours in
   total: mise's `minimum_release_age` hides younger releases by default (tested with mise 2026.12.16). An approved version can be
   installed sooner by naming it exactly.
+- **mise caches the registry** for a week by default (`aqua.registry_cache_ttl`), so approvals and yanks would reach users that
+  late. `reel setup` sets it to an hour, for all downloaded aqua registries, and `reel doctor` warns if it is longer. reel
+  0.1.0 doesn't set it yet.
 - **mise doesn't verify the attestations of gap builds.** It ignores `github_artifact_attestations.repository` (§6), so on the
   client only the checksum protects them. Fixing that needs a change in mise.
-- **Hooks during `mise prune`**: the global `postuninstall` hook fires on prune (tested on Linux and macOS with mise 2026.12.16). The
-  end-to-end tests should keep checking this.
+- **Hooks during `mise prune`**: the global `postuninstall` hook fires on prune, on Linux and macOS. `e2e.yml` keeps checking this:
+  after `mise prune` it runs no sync by hand, and the app's files must be gone. So no fallback is needed.
+- **Running apps**: `mise prune` keeps a version that is still running, and runs no hook if it removes nothing. The launcher
+  then stays until the app is closed and `mise prune` runs again, or until `reel desktop sync` (tested with mise 2026.12.16).
+- **Old versions after an upgrade**: `mise upgrade` keeps the replaced version for 24 hours (`upgrade.prune_after`). The launcher
+  already points to the new one.
 - **`.dmg` extraction**: aqua uses `hdiutil`, which macOS 27 deprecates (aqua issue #5384, PR #5385 switches to
   `diskutil`). We track it.
 - **Registry visibility**: mise searches `aqua.registries` before its bundled registry, so a reel recipe overrides
