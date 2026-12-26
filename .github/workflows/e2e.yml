@@ -98,7 +98,7 @@ jobs:
   # caused by one of those or by mise, not by the commit.
   live-linux:
     name: live ${{ matrix.system }}
-    if: github.event_name != 'push' || true # TEMPORARY
+    if: github.event_name != 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -118,7 +118,7 @@ jobs:
 
   live-macos:
     name: live macos-15
-    if: github.event_name != 'push' || true # TEMPORARY
+    if: github.event_name != 'push'
     runs-on: macos-15
     timeout-minutes: 15
     steps:

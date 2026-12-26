@@ -67,5 +67,5 @@ mise prune aqua:reel
 
 | Date | System, session | reel, mise | In launcher with icon | Starts | App library, dock | `hicolor` was new: icons after login | Gone after removal |
 |---|---|---|---|---|---|---|---|
-| | Pop!_OS, COSMIC | | not tested | not tested | not tested | not tested | not tested |
+| 26 December 2026 (reported) | Pop!_OS, COSMIC | not noted | yes | yes | yes | not tested | not tested |
 | | GNOME or KDE | | not tested | not tested | n/a | not tested | not tested |

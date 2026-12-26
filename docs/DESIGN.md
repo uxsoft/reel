@@ -750,6 +750,9 @@ Not covered:
   then stays until the app is closed and `mise prune` runs again, or until `reel desktop sync` (tested with mise 2026.12.16).
 - **Old versions after an upgrade**: `mise upgrade` keeps the replaced version for 24 hours (`upgrade.prune_after`). The launcher
   already points to the new one.
+- **Not tested in a real desktop session**: GNOME and KDE, and on COSMIC the removal of an app and icons after a new login. On
+  COSMIC, the seed apps showed up with their icons and started (`docs/manual-desktop-test.md`). CI proves that the files
+  are removed, but not that the desktop drops the launcher at once.
 - **`.dmg` extraction**: aqua uses `hdiutil`, which macOS 27 deprecates (aqua issue #5384, PR #5385 switches to
   `diskutil`). We track it.
 - **Registry visibility**: mise searches `aqua.registries` before its bundled registry, so a reel recipe overrides
