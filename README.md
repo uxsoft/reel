@@ -82,6 +82,30 @@ sudo apparmor_parser -r /etc/apparmor.d/reel-apps
 These files are in your home folder, so any program you run could replace them and get the same permission. If you moved
 mise's folder with `MISE_DATA_DIR`, change the path.
 
+### Bambu Studio
+
+> **Not available yet.** reel-registry is still checking the first version. Until it is approved, mise doesn't find
+> `aqua:bambu-studio`.
+
+```sh
+mise use -g aqua:bambu-studio         # Bambu Lab's slicer for 3D printers
+```
+
+- **On Linux it needs Ubuntu or Pop!_OS 24.04 or newer, or Arch.** It doesn't start on 22.04, whose glibc is too old.
+- **It needs FUSE and WebKitGTK 4.1**, because it is an AppImage that uses the system's libraries. Most desktops have both. If it
+  doesn't start, install `fuse3 libwebkit2gtk-4.1-0` on Ubuntu, or `fuse3 webkit2gtk-4.1` on Arch.
+- **At the first start on Linux** it may ask whether to use the system's SSL certificates. Tick "Remember my choice" and answer Yes.
+- **Update it with `mise upgrade`.** When the app announces a new version, it only opens the download in your browser. mise offers
+  the version once reel-registry has scanned it.
+- **If it says "The Bambu Studio needs an upgrade",** Bambu Lab requires the new version. No, or closing the message, quits the
+  app. Yes opens the download in your browser and the app keeps running, so answer Yes, ignore the download, and run
+  `mise upgrade` later. The message can come back at every start until then.
+- **The network plugin isn't scanned.** For signing in and printing over the network, the app downloads this closed-source plugin from Bambu Lab
+  itself.
+- **Bambu Lab sometimes withdraws old versions**, as it [announced in December 2026](https://github.com/bambulab/BambuStudio/issues/13814).
+  A version you pin can then no longer be installed, but one that is installed stays. Write versions with all four numbers, as in
+  `aqua:bambu-studio@02.09.02.65`.
+
 ## Versions and removal
 
 If mise finds no version, the newest release is less than 24 hours old. Then name the version, as described below.

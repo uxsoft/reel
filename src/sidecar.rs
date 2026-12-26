@@ -485,10 +485,13 @@ impl Sidecar {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::symlink};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
 
     use super::*;
-    use crate::registry::Source;
+    use crate::{desktop_file, registry::Source};
 
     fn fixtures() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
@@ -592,6 +595,39 @@ mod tests {
         let app = resolve_seed(package, "0.24.1", &dir, Os::Macos);
         assert_eq!(app.bundle, Some(dir.join("SteamInRust.app")));
         assert_eq!(app.linux, LinuxFiles::default());
+    }
+
+    /// mise saves the AppImage under the command's name, and the version has four numbers.
+    #[test]
+    fn bambu_studio_appimage() {
+        let (_temp, dir) = install(&["bambu-studio"]);
+        let program = dir.join("bambu-studio");
+        let app = resolve_seed("bambulab.com/bambu-studio", "02.09.02.65", &dir, Os::Linux);
+        assert_eq!(app.linux.icons.len(), 3);
+        let desktop = app.linux.desktop.as_ref().unwrap();
+        let text = fs::read_to_string(&desktop.source).unwrap();
+        assert!(text.contains("\nExec=bambu-studio %U\n"));
+
+        let set_mode = |mode| fs::set_permissions(&program, fs::Permissions::from_mode(mode));
+        set_mode(0o644).unwrap();
+        let error = desktop_file::render(&app, desktop, &text).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("isn't a program"),
+            "{error:#}"
+        );
+
+        set_mode(0o755).unwrap();
+        let launcher = desktop_file::render(&app, desktop, &text).unwrap();
+        for line in [
+            &format!("Exec={} %U", program.display()),
+            "StartupWMClass=bambu-studio",
+            "X-Reel-Version=02.09.02.65",
+        ] {
+            assert!(
+                launcher.lines().any(|l| l == line),
+                "{line} isn't in\n{launcher}"
+            );
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ It uses your real home folder, a download of about 240 MB, and one new login on 
 
 ```sh
 ls -d ~/.local/share/icons/hicolor                # does it exist? Note the answer.
-ls {~/.local/share,/usr/share,/usr/local/share}/applications/ 2>/dev/null | grep -iE 'disktree|girard|steam-in-rust'
+ls {~/.local/share,/usr/share,/usr/local/share}/applications/ 2>/dev/null | grep -iE 'disktree|girard|steam-in-rust|bambu'
 mise --version
 cp ~/.config/mise/config.toml ~/mise-config-backup.toml     # skip if you have none yet
 ```
@@ -53,6 +53,25 @@ mise use -g aqua:claude-desktop aqua:codex-desktop
 3. Do `claude` and `codex` in a terminal still start the command-line programs, if you have them?
 
 To remove them, close them, delete their lines from the config, and run `mise prune aqua:claude-desktop aqua:codex-desktop`.
+
+### Bambu Studio
+
+Only once the app is in reel-registry: `mise ls-remote aqua:bambu-studio` has to list a version.
+
+It is a download of about 190 MB, and needs Ubuntu or Pop!_OS 24.04 or newer, or Arch. If step 1 found another Bambu Studio, or
+`flatpak list | grep -i bambu` does, remove that one first. Otherwise you may be testing the other copy, most of all with the links and files below.
+
+```sh
+mise use -g aqua:bambu-studio
+```
+
+1. Is **Bambu Studio** in the launcher with its icon, and does its window open?
+2. Does the running app have its own icon in the dock, and not a generic one?
+3. Open an `.stl` file from the file manager with it.
+4. On makerworld.com, choose to open a model in Bambu Studio. That tests the `bambustudio://` links.
+5. Does signing in work, and does it find your printer?
+
+To remove it, close it, delete its line from the config, and run `mise prune aqua:bambu-studio`.
 
 ## 4. New login
 

@@ -42,6 +42,7 @@ mod tests {
         assert!(is_newer("0.10.0", "0.9.9"));
         assert!(is_newer("1.0.0", "1.0.0-rc.1"));
         assert!(is_newer("1.0.0.1", "v1.0"));
+        assert!(is_newer("02.10.00.01", "02.09.02.65"));
         assert_eq!(compare("v1.2", "1.2.0"), Some(Ordering::Equal));
         assert_eq!(compare("nightly", "1.0"), None);
         assert!(!is_newer("nightly", "1.0"));
