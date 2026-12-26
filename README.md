@@ -91,9 +91,10 @@ mise use -g aqua:bambu-studio         # Bambu Lab's slicer for 3D printers
 - **On Linux it needs Ubuntu or Pop!_OS 24.04 or newer, or Arch.** It doesn't start on 22.04, whose glibc is too old.
 - **It needs FUSE and WebKitGTK 4.1**, because it is an AppImage that uses the system's libraries. Most desktops have both. If it
   doesn't start, install `fuse3 libwebkit2gtk-4.1-0` on Ubuntu, or `fuse3 webkit2gtk-4.1` on Arch.
+- **At the first start on Linux** it may ask whether to use the system's SSL certificates. Tick "Remember my choice" and answer Yes.
 - **Update it with `mise upgrade`.** When the app announces a new version, it only opens the download in your browser. mise offers
   the version once reel-registry has scanned it.
-- **The network plugin isn't scanned.** If you want to print over the network, the app downloads this closed-source plugin from Bambu Lab
+- **The network plugin isn't scanned.** For signing in and printing over the network, the app downloads this closed-source plugin from Bambu Lab
   itself.
 - **Bambu Lab withdraws old versions.** From 28 December 2026 it no longer offers 2.8.4 and older. A version you pin can stop being
   installable, but one that is installed keeps working.
