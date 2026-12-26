@@ -368,12 +368,12 @@ app = "SteamInRust.app"
 
 ### 5.5 Apps that aren't on GitHub: Claude and Codex
 
-`anthropic/claude-desktop` and `openai/codex-desktop` come from their vendors' own servers. OpenAI merged Codex into the ChatGPT app
+`anthropic.com/claude-desktop` and `openai.com/codex-desktop` come from their vendors' own servers. OpenAI merged Codex into the ChatGPT app
 in July 2026, so `codex-desktop` installs that app, and its launcher says "ChatGPT". Three things differ from the other recipes:
 
 - **Versions.** mise can list versions only from GitHub. For each new version, the watcher publishes a release in
-  reel-registry, tagged `claude-desktop-<version>` or `codex-desktop-<version>`. It holds one file, `SHA256SUMS`, and nothing of the
-  vendor's, because these apps are proprietary. The recipe names reel-registry as its repo, with a `version_prefix`, and has
+  reel-registry, tagged `claude-desktop-<version>` or `codex-desktop-<version>`. It holds `SHA256SUMS` and `vendor.json` (the
+  addresses), and nothing of the vendor's, because these apps are proprietary. The recipe names reel-registry as its repo, with a `version_prefix`, and has
   `type: http` with the vendor's URL. mise checks the download against our `SHA256SUMS`. So these two are better protected
   than the GitHub apps: if a vendor replaces the file of an approved version, the install fails.
 - **`.deb` on Linux.** mise can't unpack this format. The recipe has `format: raw`, so mise saves the package under the command's
@@ -525,9 +525,10 @@ marks every run as failed until the recipe changes.
   of the previous build already exists. So scan waits until the release's `build.json` (§6) names the candidate's
   `commit`, checks every archive against its digests, and records those digests. `approve.yml` merges only if the
   release still has the recorded digests and the PR's head commit is the one that was scanned.
-- **Vendor apps** (§5.5). The watcher checks the signature of the vendor's apt index against the pinned key, reads the macOS feed, and
-  takes the newest version that both platforms have. It downloads both files, publishes the release with their
-  `SHA256SUMS`, and opens the PR. The `commit` in the candidate file is the one of reel-registry that the release is tagged at.
+- **Vendor apps** (§5.5). `scripts/vendor.py` runs before the watcher. It checks the signature of the vendor's apt index against the
+  pinned key, reads the macOS feed, and takes the newest version that both platforms have. The sha256 of the `.deb` is in the
+  signed index. The macOS feed has none, so that file is downloaded once. Then it publishes the release, and the watcher opens
+  the PR as usual. The `commit` in the candidate file is the one of reel-registry that the release is tagged at.
 - **Rate limits.** Upstream responses are cached between runs and requested conditionally. A 304 is free. GitHub
   hashes the token into its ETags and `GITHUB_TOKEN` is new in every run, so the watcher derives the ETag from the cached
   body. If GitHub changes that formula, requests answer 200 again and the run logs a warning.
