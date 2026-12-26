@@ -22,13 +22,16 @@ mise use -g aqua:reel && reel setup
 ```
 
 The first line comes first because mise finds `aqua:reel` only through reel-registry. `reel setup` then adds the hooks to
-your global mise config. `reel doctor` checks that everything is in place.
+your global mise config. It also makes mise look for registry changes every hour instead of every week
+(`aqua.registry_cache_ttl`), so approved and withdrawn versions reach you soon. `reel doctor` checks that everything is in place.
 
 Now install apps by their short names:
 
 ```sh
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
+
+To remove an app, close it, delete its line from `~/.config/mise/config.toml` and run `mise prune`.
 
 mise hides releases that are less than 24 hours old (its setting `minimum_release_age`). To install one sooner, name the
 version: `mise use -g aqua:reel@0.1.0`.
@@ -57,6 +60,18 @@ mise exec -- cargo fmt --check
 ```
 
 Set `REEL_REGISTRY` to a URL or a local folder to use another registry.
+
+### End-to-end tests
+
+`tests/e2e.sh` installs, upgrades and removes the apps with the real mise. CI runs it on Ubuntu, Arch and macOS
+(`e2e.yml`). To run it on Linux, give it an empty home folder. It needs `desktop-file-validate` and downloads about 300 MB:
+
+```sh
+mise exec -- cargo build
+HOME=$(mktemp -d) CI=true GITHUB_TOKEN=$(gh auth token) tests/e2e.sh fixture target/debug
+```
+
+What needs a real desktop session is in [docs/manual-desktop-test.md](docs/manual-desktop-test.md).
 
 ### Release
 

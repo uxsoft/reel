@@ -1,0 +1,71 @@
+# Desktop test by hand
+
+CI has no desktop session, so `e2e.yml` only checks the files that reel places. This checklist covers the rest: apps show
+up in the launcher with their icons, start, and disappear after removal. Run it on COSMIC (Pop!_OS), and on GNOME or KDE.
+
+It uses your real home folder, a download of about 240 MB, and one new login on some systems. mise and a terminal are enough.
+
+## 1. Before
+
+```sh
+ls -d ~/.local/share/icons/hicolor                # does it exist? Note the answer.
+ls {~/.local/share,/usr/share,/usr/local/share}/applications/ 2>/dev/null | grep -iE 'disktree|girard|steam-in-rust'
+mise --version
+cp ~/.config/mise/config.toml ~/mise-config-backup.toml     # skip if you have none yet
+```
+
+If the second command finds a launcher in `~/.local/share/applications`, that app is already installed another way. reel
+never overwrites a launcher it didn't create, so it prints a warning and the old one stays. Leave that app out below. If the
+launcher is in another folder, reel's own one takes its place in the menu until step 5.
+
+## 2. Install
+
+```sh
+mise settings add aqua.registries https://github.com/uxsoft/reel-registry
+mise use -g aqua:reel@0.1.0
+mise exec aqua:reel@0.1.0 -- reel setup
+mise use -g aqua:disktree aqua:girard aqua:steam-in-rust
+```
+
+The last command should print `reel: wrote …` for each app. If `hicolor` didn't exist before, reel says that icons need a new
+login on COSMIC.
+
+## 3. Check
+
+For **disktree**, **Girard** and **Steam in Rust**:
+
+1. Search for it in the launcher (COSMIC: Super key, GNOME: Activities, KDE: application menu). Is it there, with its icon?
+2. Start it from there. Does its window open?
+3. COSMIC only: is it in the app library with its icon, and does the running app have its icon in the dock?
+
+Then close all three.
+
+## 4. New login
+
+Only if `hicolor` didn't exist in step 1 and icons were missing in step 3. Save your work, log out and in again, and repeat
+step 3. The icons should be there now.
+
+## 5. Remove
+
+Quit the apps first: mise keeps a version that is still running. Delete the lines of the three apps from
+`~/.config/mise/config.toml`, then:
+
+```sh
+mise prune aqua:disktree aqua:girard aqua:steam-in-rust     # names them, so mise removes nothing else
+```
+
+It should print `reel: removed …`. Search the launcher again, and on COSMIC the app library too: the apps should be gone.
+
+To go back to how it was before, remove reel as well:
+
+```sh
+cp ~/mise-config-backup.toml ~/.config/mise/config.toml     # or delete the lines of reel by hand
+mise prune aqua:reel
+```
+
+## Results
+
+| Date | System, session | reel, mise | In launcher with icon | Starts | App library, dock | `hicolor` was new: icons after login | Gone after removal |
+|---|---|---|---|---|---|---|---|
+| | Pop!_OS, COSMIC | | not tested | not tested | not tested | not tested | not tested |
+| | GNOME or KDE | | not tested | not tested | n/a | not tested | not tested |
