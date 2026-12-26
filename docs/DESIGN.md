@@ -730,7 +730,9 @@ Not covered:
 
 ## 10. Known limits and open questions
 
-- **`latest` lags** behind upstream by the length of the scan pipeline (target under an hour).
+- **`latest` lags** behind upstream by the length of the scan pipeline (target under an hour), and by at least 24 hours in
+  total: mise's `minimum_release_age` hides younger releases by default (tested with mise 2026.12.16). An approved version can be
+  installed sooner by naming it exactly.
 - **mise doesn't verify the attestations of gap builds.** It ignores `github_artifact_attestations.repository` (§6), so on the
   client only the checksum protects them. Fixing that needs a change in mise.
 - **Hooks during `mise prune`**: the global `postuninstall` hook fires on prune (tested on Linux and macOS with mise 2026.12.16). The

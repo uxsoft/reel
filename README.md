@@ -30,6 +30,9 @@ Now install apps by their short names:
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
 
+mise hides releases that are less than 24 hours old (its setting `minimum_release_age`). To install one sooner, name the
+version: `mise use -g aqua:reel@0.1.0`.
+
 How it all works: [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Verify a download
