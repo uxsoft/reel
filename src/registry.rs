@@ -6,6 +6,7 @@ use std::{
     fmt, fs,
     io::Read,
     path::{Path, PathBuf},
+    thread,
     time::Duration,
 };
 
@@ -17,6 +18,14 @@ use crate::{confine::check_relative, fsutil, mise::InstalledTool};
 
 pub const DEFAULT_URL: &str = "https://raw.githubusercontent.com/uxsoft/reel-registry/main";
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Before each further try when the server is briefly unavailable. Only files without a cached copy
+/// are tried again, and all together get only this many tries, so a longer outage doesn't hold up
+/// mise's hook for long.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
 const MAX_SIZE: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +104,8 @@ pub struct Registry {
     /// Set once the server can't be reached, so that being offline costs only one timeout.
     /// Errors of a single file don't count.
     offline: Cell<bool>,
+    /// How many of [`RETRY_DELAYS`] are used up.
+    retries: Cell<usize>,
     warnings: RefCell<Vec<String>>,
 }
 
@@ -109,6 +120,7 @@ impl Registry {
             source,
             client: OnceCell::new(),
             offline: Cell::new(false),
+            retries: Cell::new(0),
             warnings: RefCell::default(),
         }
     }
@@ -188,7 +200,7 @@ impl Registry {
             let etag = cached
                 .then(|| fs::read_to_string(&etag_file).ok())
                 .flatten();
-            self.request(&format!("{base}/{path}"), etag)
+            self.request(&format!("{base}/{path}"), etag, !cached)
         };
         if let Err(error) = &result
             && is_unreachable(error)
@@ -244,12 +256,22 @@ impl Registry {
         Ok(self.client.get_or_init(|| client))
     }
 
-    fn request(&self, url: &str, etag: Option<String>) -> Result<Response> {
-        let mut request = self.client(url)?.get(url);
-        if let Some(etag) = etag {
-            request = request.header(header::IF_NONE_MATCH, etag);
-        }
-        let response = request.send()?;
+    fn request(&self, url: &str, etag: Option<String>, retry: bool) -> Result<Response> {
+        let response = loop {
+            let mut request = self.client(url)?.get(url);
+            if let Some(etag) = &etag {
+                request = request.header(header::IF_NONE_MATCH, etag);
+            }
+            let response = request.send()?;
+            let Some(delay) = RETRY_DELAYS.get(self.retries.get()) else {
+                break response;
+            };
+            if !retry || !is_temporary(response.status()) {
+                break response;
+            }
+            self.retries.set(self.retries.get() + 1);
+            thread::sleep(*delay);
+        };
         match response.status() {
             StatusCode::NOT_MODIFIED => Ok(Response::NotModified),
             StatusCode::NOT_FOUND => Ok(Response::NotFound),
@@ -267,6 +289,17 @@ impl Registry {
             status => bail!("{url} answered {status}"),
         }
     }
+}
+
+/// Answers of an overloaded server. GitHub sends them now and then.
+fn is_temporary(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::BAD_GATEWAY
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    )
 }
 
 /// A connection error or a timeout, as opposed to a bad answer.
@@ -586,6 +619,10 @@ mod tests {
                 let etag = format!("\"{}\"", fsutil::sha256(body.as_bytes()));
                 let (status, body) = if body == "error" {
                     ("500 Oops", "")
+                } else if body == "busy" {
+                    // Only once.
+                    *thread_body.lock().unwrap() = "back";
+                    ("503 Busy", "")
                 } else if path == "/missing" {
                     ("404 Not Found", "")
                 } else if sent.as_ref() == Some(&etag) {
@@ -648,6 +685,30 @@ mod tests {
                 "/other 200"
             ]
         );
+    }
+
+    #[test]
+    fn a_busy_server_is_asked_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let server = serve("busy");
+        let registry = Registry::new(Source::Remote(server.url.clone()), temp.path());
+        let file = registry.file("a").unwrap().unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "back");
+        assert_eq!(*server.log.lock().unwrap(), ["/a 503", "/a 200"]);
+        assert!(registry.take_warnings().is_empty());
+
+        // With a cached copy, reel doesn't wait and keeps the tries for other files.
+        *server.body.lock().unwrap() = "busy";
+        let file = registry.file("a").unwrap().unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "back");
+        assert_eq!(registry.retries.get(), 1);
+        assert_eq!(server.log.lock().unwrap().last().unwrap(), "/a 503");
+        assert_eq!(registry.take_warnings().len(), 1);
+
+        // The tries are used up.
+        registry.retries.set(RETRY_DELAYS.len());
+        *server.body.lock().unwrap() = "busy";
+        assert!(registry.file("b").is_err());
     }
 
     #[test]

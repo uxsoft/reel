@@ -10,7 +10,7 @@ use crate::{
     paths::Paths,
     platform::Platform,
     registry::{Index, Registry, Source},
-    setup::{HOOKS, Present, is_reel_registry},
+    setup::{CACHE_TTL, HOOKS, Present, is_reel_registry},
     state::{Entry, Store},
 };
 
@@ -69,6 +69,7 @@ pub fn run(paths: &Paths, store: &Store, registry: &Registry, platform: &dyn Pla
                 &mise.registries(),
                 registry.source(),
             ));
+            checks.extend(cache_check(mise.registry_cache_ttl()));
         }
         Err(error) => checks.push(Check::error(format!("{error:#}"))),
     }
@@ -139,6 +140,51 @@ fn config_checks(present: Result<Present>, effective: &[String], source: &Source
         }
     }));
     checks
+}
+
+/// Warns if mise uses a downloaded registry for more than an hour. `None` is mise's default, a week.
+fn cache_check(ttl: Result<Option<String>>) -> Option<Check> {
+    const WHY: &str = "so newly approved versions, and withdrawals of bad ones, reach you late";
+    let ttl = match ttl {
+        Ok(Some(ttl)) => ttl,
+        Ok(None) => {
+            return Some(Check::warning(format!(
+                "mise looks for registry changes only once a week, {WHY}. Run `reel setup`"
+            )));
+        }
+        Err(error) => {
+            return Some(Check::warning(format!(
+                "cannot tell how often mise looks for registry changes: {error:#}"
+            )));
+        }
+    };
+    let bare = ttl.bytes().all(|byte| byte.is_ascii_digit());
+    let unit = if bare { " seconds" } else { "" };
+    match seconds(&ttl) {
+        Some(0..=3600) => None,
+        Some(_) => Some(Check::warning(format!(
+            "mise looks for registry changes only every {ttl}{unit}, {WHY}. Set aqua.registry_cache_ttl to {CACHE_TTL:?}"
+        ))),
+        None => Some(Check::warning(format!(
+            "aqua.registry_cache_ttl is {ttl:?}, which isn't a duration. Set it to {CACHE_TTL:?}"
+        ))),
+    }
+}
+
+/// Reads a duration the way mise does (`parse_duration` in its `duration.rs`): jiff's formats,
+/// such as `90m`, `1h, 30m` and `P1W`, or a bare number of seconds. Rounds up.
+fn seconds(duration: &str) -> Option<u64> {
+    let Ok(span) = duration.parse::<jiff::Span>() else {
+        return duration.parse().ok();
+    };
+    // Months and years need a date to start from. This is mise's.
+    let duration = span.to_duration(jiff::civil::date(2025, 1, 1)).ok()?;
+    let whole = u64::try_from(duration.as_secs()).ok()?;
+    match duration.subsec_nanos() {
+        0 => Some(whole),
+        1.. => Some(whole + 1),
+        _ => None,
+    }
 }
 
 fn path_check(bin: &Path, path: &[PathBuf]) -> Check {
@@ -225,6 +271,7 @@ mod tests {
         let ours = [REGISTRY_URL.to_owned()];
         let all = Present {
             registry: true,
+            cache_ttl: true,
             hooks: [true; 2],
         };
         let check =
@@ -237,6 +284,41 @@ mod tests {
         let local = Source::Local("/r".into());
         let effective = ["file:///r".to_owned()];
         assert_eq!(config_checks(Ok(all), &effective, &local)[0].level, Fine);
+    }
+
+    #[test]
+    fn cache_time() {
+        let check = |ttl: &str| cache_check(Ok(Some(ttl.to_owned())));
+        for ttl in ["1h", "60 minutes", "0s", "3600", "PT1H", "PT30M", "1hr"] {
+            assert!(check(ttl).is_none(), "{ttl}");
+        }
+        for ttl in [
+            "1h30m", "1h, 30m", "1 day", "1w", "2wks", "1mo", "P1W", "PT2H", "86400", "3601",
+            "1h 1ms",
+        ] {
+            let check = check(ttl).unwrap();
+            assert_eq!(check.level, Level::Warning, "{ttl}");
+            assert!(
+                check.message.contains(&format!("only every {ttl}")),
+                "{ttl}"
+            );
+        }
+        // mise can't read these either.
+        for ttl in ["", "soon", "-1d", "-5"] {
+            assert!(
+                check(ttl).unwrap().message.contains("isn't a duration"),
+                "{ttl}"
+            );
+        }
+        assert!(
+            cache_check(Ok(None))
+                .unwrap()
+                .message
+                .contains("only once a week")
+        );
+        let failed = cache_check(Err(anyhow::anyhow!("no such luck"))).unwrap();
+        assert!(failed.message.contains("no such luck"));
+        assert!(!failed.message.contains("week"));
     }
 
     #[test]

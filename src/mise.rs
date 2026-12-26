@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
 };
 
 use anyhow::{Context, Result, bail};
@@ -119,16 +119,21 @@ impl Mise {
     }
 
     /// Runs in the home directory, so that a project config in the current directory has no say.
-    fn output(&self, args: &[&str], stderr: Stdio) -> Result<String> {
-        let what = format!("mise {}", args.join(" "));
-        let output = Command::new(&self.program)
+    fn run(&self, args: &[&str], stderr: Stdio) -> Result<Output> {
+        Command::new(&self.program)
             .args(args)
             .current_dir(&self.home)
             .env("PWD", &self.home)
             .stdin(Stdio::null())
             .stderr(stderr)
             .output()
-            .with_context(|| format!("cannot run `{what}`"))?;
+            .with_context(|| format!("cannot run `mise {}`", args.join(" ")))
+    }
+
+    /// What a successful run printed.
+    fn output(&self, args: &[&str], stderr: Stdio) -> Result<String> {
+        let what = format!("mise {}", args.join(" "));
+        let output = self.run(args, stderr)?;
         if !output.status.success() {
             bail!("`{what}` failed ({})", output.status);
         }
@@ -170,11 +175,71 @@ impl Mise {
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default()
     }
+
+    /// How long mise uses a downloaded registry, such as `1h`. `None` if it isn't set.
+    pub fn registry_cache_ttl(&self) -> Result<Option<String>> {
+        const SETTING: &str = "aqua.registry_cache_ttl";
+        let output = self.run(&["settings", "get", SETTING], Stdio::piped())?;
+        parse_setting(
+            SETTING,
+            output.status.success(),
+            &String::from_utf8_lossy(&output.stdout),
+            &String::from_utf8_lossy(&output.stderr),
+        )
+    }
+}
+
+/// Reads the answer of `mise settings get`. mise reports a setting that isn't set as an error. It
+/// says the same if it couldn't load a config file, and only warns about the file.
+fn parse_setting(
+    setting: &str,
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> Result<Option<String>> {
+    if success {
+        return Ok(Some(stdout.trim().to_owned()));
+    }
+    if stderr.contains(&format!("Setting [{setting}] is not set"))
+        && !stderr.contains("Error loading settings file")
+    {
+        return Ok(None);
+    }
+    // mise ends every error with these two lines.
+    let reason: Vec<_> = stderr
+        .lines()
+        .filter(|line| !line.contains(" Version: ") && !line.contains("Run with --verbose"))
+        .collect();
+    bail!(
+        "`mise settings get {setting}` failed: {}",
+        reason.join("\n").trim()
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings() {
+        let parse = |success, stdout, stderr| parse_setting("a.b", success, stdout, stderr);
+        assert_eq!(parse(true, "1h\n", "").unwrap().unwrap(), "1h");
+        let unset = "mise ERROR Setting [a.b] is not set\nmise ERROR Version: 1\n";
+        assert_eq!(parse(false, "", unset).unwrap(), None);
+        // What mise 2026.12.17 prints for a broken global config.
+        let broken =
+            format!("mise WARN  Error loading settings file ~/x: TOML parse error\n{unset}");
+        for stderr in [
+            &broken,
+            "mise ERROR Config files in ~/x are not trusted.",
+            "",
+        ] {
+            let error = parse(false, "", stderr).unwrap_err().to_string();
+            let first = stderr.lines().next().unwrap_or_default();
+            assert!(error.contains(first), "{error}");
+            assert!(!error.contains("Version"), "{error}");
+        }
+    }
 
     #[test]
     fn inventory_keeps_the_newest_active_version() {
