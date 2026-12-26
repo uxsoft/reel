@@ -86,7 +86,7 @@ mise use -g aqua:disktree                  # install + launcher + icon
 mise use -g aqua:girard@0.1                # semver prefix
 mise upgrade                               # update within the requested ranges
 # delete a line from ~/.config/mise/config.toml, then:
-mise prune                                 # uninstall; the hook removes the launcher and icon
+mise prune aqua:disktree                   # uninstall; the hook removes the launcher and icon
 reel doctor                                # check that the setup is healthy
 ```
 The resulting config section, which is easy to keep in dotfiles together with `mise.lock`:
@@ -685,7 +685,7 @@ decided the same way.
   probably have to grant them again after an upgrade.
 
 ### 8.3 Implementation
-- Rust 2024, single binary. Crates: `clap`, `serde`, `serde_json`, `toml`, `toml_edit`, `reqwest` (rustls, blocking),
+- Rust 2024, single binary. Crates: `clap`, `serde`, `serde_json`, `toml`, `toml_edit`, `jiff` (durations, like mise), `reqwest` (rustls, blocking),
   `sha2`, `anyhow`, `fs4` (lock), `tempfile`, `semver`, `serde-saphyr` (YAML), `plist` (reading `Info.plist` on macOS).
 - `~/.cache`, `~/.local/state` and `~/.config` are used on macOS too (or the XDG variables), so not the `directories` crate.
 - `ci.yml` runs the tests on Ubuntu and on two macOS versions (arm64). On macOS it also installs, starts and removes disktree with the
@@ -696,7 +696,7 @@ decided the same way.
   real reel-registry. What needs a desktop session is checked by hand (`docs/manual-desktop-test.md`).
 - `REEL_REGISTRY` (a URL or a local path) replaces the registry, for tests.
 - No network access except fetching `registry.yaml`, the sidecars and the files they name. If the server is briefly
-  unavailable (such as status 503), reel tries again up to 3 times per run. No script execution. Paths are canonicalized and confined.
+  unavailable (such as status 503), reel uses its cached copy, or tries again up to 3 times per run for files without one. No script execution. Paths are canonicalized and confined.
 - **Releases.** Pushing a tag `v<version>` starts `release.yml`. It builds `x86_64-unknown-linux-gnu` (on `ubuntu-22.04`, so
   glibc 2.35) and `aarch64-apple-darwin` (on `macos-15`, signed ad hoc by the linker). The build jobs can only read. A separate
   job writes `SHA256SUMS`, attests every archive and publishes the release. The archives are

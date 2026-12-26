@@ -18,8 +18,9 @@ use crate::{confine::check_relative, fsutil, mise::InstalledTool};
 
 pub const DEFAULT_URL: &str = "https://raw.githubusercontent.com/uxsoft/reel-registry/main";
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// Before each further try when the server is briefly unavailable. All files together get only this
-/// many, so a longer outage doesn't hold up mise's hook for long.
+/// Before each further try when the server is briefly unavailable. Only files without a cached copy
+/// are tried again, and all together get only this many tries, so a longer outage doesn't hold up
+/// mise's hook for long.
 const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -199,7 +200,7 @@ impl Registry {
             let etag = cached
                 .then(|| fs::read_to_string(&etag_file).ok())
                 .flatten();
-            self.request(&format!("{base}/{path}"), etag)
+            self.request(&format!("{base}/{path}"), etag, !cached)
         };
         if let Err(error) = &result
             && is_unreachable(error)
@@ -255,7 +256,7 @@ impl Registry {
         Ok(self.client.get_or_init(|| client))
     }
 
-    fn request(&self, url: &str, etag: Option<String>) -> Result<Response> {
+    fn request(&self, url: &str, etag: Option<String>, retry: bool) -> Result<Response> {
         let response = loop {
             let mut request = self.client(url)?.get(url);
             if let Some(etag) = &etag {
@@ -265,7 +266,7 @@ impl Registry {
             let Some(delay) = RETRY_DELAYS.get(self.retries.get()) else {
                 break response;
             };
-            if !is_temporary(response.status()) {
+            if !retry || !is_temporary(response.status()) {
                 break response;
             }
             self.retries.set(self.retries.get() + 1);
@@ -695,6 +696,14 @@ mod tests {
         assert_eq!(fs::read_to_string(file).unwrap(), "back");
         assert_eq!(*server.log.lock().unwrap(), ["/a 503", "/a 200"]);
         assert!(registry.take_warnings().is_empty());
+
+        // With a cached copy, reel doesn't wait and keeps the tries for other files.
+        *server.body.lock().unwrap() = "busy";
+        let file = registry.file("a").unwrap().unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "back");
+        assert_eq!(registry.retries.get(), 1);
+        assert_eq!(server.log.lock().unwrap().last().unwrap(), "/a 503");
+        assert_eq!(registry.take_warnings().len(), 1);
 
         // The tries are used up.
         registry.retries.set(RETRY_DELAYS.len());

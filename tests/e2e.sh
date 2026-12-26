@@ -95,10 +95,11 @@ bundle() {
 
 # check_app <short name> <version>: it is integrated, and everything belongs to that version.
 check_app() {
-  local name="$1" version="$2" dir="$installs/aqua-$1/$2"
+  local name="$1" version="$2" dir="$installs/aqua-$1/$2" managed
   [ -d "$dir" ] || fail "mise didn't install $name $version"
-  reel list | awk -v tool="aqua:$name" -v version="$version" \
-    '$1 == tool && $2 == version { found = 1 } END { exit !found }' || fail "reel list lacks $name $version"
+  managed=$(reel list) || fail "reel list failed"
+  awk -v tool="aqua:$name" -v version="$version" \
+    '$1 == tool && $2 == version { found = 1 } END { exit !found }' <<<"$managed" || fail "reel list lacks $name $version"
 
   if [ "$os" = Darwin ]; then
     local app
@@ -131,8 +132,9 @@ check_app() {
 
 # Nothing of the app is left, neither files nor records.
 check_gone() {
-  local name="$1" id left
-  if reel list | grep -F "aqua:$name "; then fail "reel still manages $name"; fi
+  local name="$1" id left managed
+  managed=$(reel list) || fail "reel list failed"
+  if contains "$managed" "aqua:$name "; then fail "reel still manages $name: $managed"; fi
   if [ "$os" = Darwin ]; then
     [ ! -e "$(bundle "$name")" ] || fail "$(bundle "$name") is still there"
     return
@@ -225,7 +227,8 @@ fixture() {
   else
     [ "$(find "$apps" -maxdepth 1 -iname '*disktree*' | wc -l)" -eq 1 ] || fail "disktree is there twice"
   fi
-  if reel list | grep -F aqua:tobi/disktree; then fail "reel integrated the long name too"; fi
+  output=$(reel list) || fail "reel list failed"
+  if contains "$output" aqua:tobi/disktree; then fail "reel integrated the long name too"; fi
   output=$(reel doctor) || fail "reel doctor found an error"
   echo "$output"
   contains "$output" "tobi/disktree is configured as aqua:disktree and aqua:tobi/disktree" || fail "reel doctor doesn't warn"
@@ -268,7 +271,7 @@ live() {
   check_app disktree "$version"
   check_unrelated
   remove_tool aqua:disktree
-  mise prune
+  mise prune aqua:disktree
   check_gone disktree
   check_unrelated
 }

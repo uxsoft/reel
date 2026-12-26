@@ -31,7 +31,14 @@ Now install apps by their short names:
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
 
-To remove an app, close it, delete its line from `~/.config/mise/config.toml` and run `mise prune`.
+To remove an app, close it, delete its line from `~/.config/mise/config.toml` and name it in `mise prune`:
+
+```sh
+mise prune aqua:disktree
+```
+
+Without a name, `mise prune` deletes every tool version that no config asks for, also those unrelated to reel.
+`mise prune --dry-run` shows which.
 
 mise hides releases that are less than 24 hours old (its setting `minimum_release_age`). To install one sooner, name the
 version: `mise use -g aqua:reel@0.1.0`.
@@ -68,7 +75,7 @@ Set `REEL_REGISTRY` to a URL or a local folder to use another registry.
 
 ```sh
 mise exec -- cargo build
-HOME=$(mktemp -d) CI=true GITHUB_TOKEN=$(gh auth token) tests/e2e.sh fixture target/debug
+GITHUB_TOKEN=$(gh auth token) HOME=$(mktemp -d) CI=true tests/e2e.sh fixture target/debug
 ```
 
 What needs a real desktop session is in [docs/manual-desktop-test.md](docs/manual-desktop-test.md).
