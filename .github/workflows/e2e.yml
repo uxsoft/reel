@@ -1,0 +1,131 @@
+# Installs, upgrades and removes the seed apps with the real mise (tests/e2e.sh).
+name: e2e
+
+on:
+  push:
+    paths: ["src/**", "tests/**", "Cargo.*", "mise.toml", .github/workflows/e2e.yml]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Every commit on main gets its own group: GitHub also drops a run that waits in a group.
+  group: e2e-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04 # the oldest glibc that reel supports
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reel-linux
+          path: target/debug/reel
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true # when the job is run again
+
+  linux:
+    name: ${{ matrix.system }}
+    needs: build-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "archlinux:latest"]
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - &packages
+        name: Install packages
+        run: |
+          if command -v apt-get >/dev/null; then
+            apt-get update -q
+            apt-get install -y -q --no-install-recommends ca-certificates curl desktop-file-utils
+          else
+            pacman -Syu --noconfirm --needed ca-certificates curl desktop-file-utils
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reel-linux
+          path: built
+      - run: tests/install-mise.sh "$RUNNER_TEMP/bin"
+      - name: Test with the fixture registry
+        run: |
+          chmod +x built/reel
+          HOME="$RUNNER_TEMP/home" PATH="$RUNNER_TEMP/bin:$PATH" tests/e2e.sh fixture built
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # for mise's API requests; it can only read
+
+  macos:
+    name: macos-15
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked
+      - run: tests/install-mise.sh "$RUNNER_TEMP/bin"
+      - name: Test with the fixture registry
+        run: PATH="$RUNNER_TEMP/bin:$PATH" tests/e2e.sh fixture target/debug
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  # The README's commands with the real reel-registry and the released reel. A failure here is
+  # caused by one of those or by mise, not by the commit.
+  live-linux:
+    name: live ${{ matrix.system }}
+    if: github.event_name != 'push' || true # TEMPORARY
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "archlinux:latest"]
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.system }}
+    timeout-minutes: 15
+    steps:
+      - *packages
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tests/install-mise.sh "$RUNNER_TEMP/bin"
+      - run: HOME="$RUNNER_TEMP/home" PATH="$RUNNER_TEMP/bin:$PATH" tests/e2e.sh live
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  live-macos:
+    name: live macos-15
+    if: github.event_name != 'push' || true # TEMPORARY
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tests/install-mise.sh "$RUNNER_TEMP/bin"
+      - run: PATH="$RUNNER_TEMP/bin:$PATH" tests/e2e.sh live
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
