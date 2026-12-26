@@ -599,6 +599,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 - **Command-line programs.** A package without a `reel.toml`, such as reel itself or mc-rs, is one. Only the
   Files check is smaller for it: it just looks for the program in the archive, as there are no desktop files. All other
   checks run as usual, including the malware scans. The start check runs the program with `--version`.
+  For spool, osv-scanner and cargo audit have nothing to check: its only lockfile is a `Coil.lock`, which they can't read. So its
+  record only warns about that, and known advisories in its dependencies don't show up.
 - **Command names.** `files[].name` in the recipe is the command users type. If it differs from the file name in `src` (the
   last part of the path), mise puts a link with that name next to the program. So mc-rs, whose program is `mc-rs`, starts
   with `mc`. Several entries with the same `src` give one program several commands. spool uses this: started as `rattle` or
@@ -644,7 +646,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
      Then delete the test branch.
 
   If upstream has no older release, the allow-list in step 1 names a tag that doesn't exist, below the version to scan. For
-  spool that is `v0.5.0`. The placeholder must not reach `main`.
+  spool that is `v0.5.0`. On `main`, the placeholder must not be in the allow-list or in
+  `pkg.yaml`. It does stay in the candidate file, as `old_version`. Don't edit that file: the scan record holds its SHA-256.
 - **Yanking**: `yank.yml` (inputs `app`, `version`, `reason`), or a PR by a maintainer, removes the tag from the list and
   adds a `Version == "vX"` override with an error message (§5.1). The workflow pushes straight to `main` and writes the
   reason to the scan record. `mise upgrade` then moves users off the version, and the error tells anyone who pinned it.
@@ -830,7 +833,7 @@ Not covered:
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
 - **What an app downloads later.** spool, for example, downloads toolchains from its upstream's releases and checks them against the
-  SHA-256 there. The registry scans only spool itself.
+  SHA-256 there. The registry scans only spool itself, and not its dependencies for advisories (§7.2).
 - **Vendors' own servers.** For Claude and Codex, the watcher trusts the vendor's apt signing key, which is pinned in the recipe.
   The macOS feeds aren't signed as a whole, so there the scan checks that Apple's signature names the vendor's team.
   Their source is closed, so nothing checks their dependencies.
@@ -872,7 +875,8 @@ Not covered:
   take a well-known command only if that is a deliberate choice, and the README has to say so.
 - **Upstreams that delete old releases**: uxsoft/rattle keeps only its newest 30 releases of spool, and makes one on every push. An
   approved version that upstream deleted stays on the allow-list, but can't be installed any more, also not from a `mise.lock`.
-  If scans stay blocked for 30 releases, no approved version is left to install.
+  If scans stay blocked for 30 releases, no approved version is left to install. That can take only about four days: from 23 to
+  26 December 2026, upstream had about 7 merges a day.
 - **glibc only**: musl distros (Alpine, Void-musl) aren't supported.
 
 ## 11. Future work

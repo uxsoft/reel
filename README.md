@@ -59,12 +59,16 @@ These are unofficial builds of a research preview.
 - **It runs only on x86-64 Linux**, on a processor with AVX2. It needs `tar`, `zstd` and `curl`.
 - **The commands are `spool`, `rattle`, `coil`, `rattle-format` and `antt`.** All of them are spool, which starts the program of
   the toolchain you selected. Until there is one, they tell you to run `spool default stable`.
-- **Update spool with `mise upgrade`** and the toolchain with `spool update`. `spool self update` doesn't work here.
-- **To remove it,** run `spool self uninstall` first, which deletes the toolchains in `~/.spool`. mise doesn't know about them. Then
-  remove spool as described [below](#versions-and-removal).
-- **Don't also install it with `spool-init.sh`.** Both put the same commands on `PATH`.
-- **Old versions disappear.** Upstream keeps only its newest 30 releases of spool, so an older version that you pinned can't be
-  installed again. Toolchains are kept.
+- **Update spool with `mise upgrade`** and the toolchain with `spool update`. `spool self update` doesn't
+  work here. Don't follow its hint to run `spool self install`.
+- **To remove it,** first run `spool self uninstall` if you installed a toolchain. It deletes `~/.spool`, which mise doesn't know
+  about. Without a toolchain there is no such folder, and the command only fails. Then remove spool as described
+  [below](#versions-and-removal).
+- **Don't also install it with `spool-init.sh` or `spool self install`.** They put a second spool on `PATH`, with the same commands,
+  and it updates itself to versions that reel-registry hasn't scanned.
+- **Don't pin a version of spool.** Upstream keeps only its newest 30 releases and makes one on every change, so a version can
+  disappear within days. A pinned one, also in a `mise.lock`, then can't be installed again. Use `latest`, as the command above
+  does. Toolchains are kept, so you can pin those.
 - **reel-registry scans spool, not the toolchains.** spool checks those against the SHA-256 in its own releases.
 
 ### Claude and Codex
@@ -133,7 +137,9 @@ mise use -g aqua:bambu-studio         # Bambu Lab's slicer for 3D printers
 
 ## Versions and removal
 
-If mise finds no version, the newest release is less than 24 hours old. Then name the version, as described below.
+If mise finds no version, the newest release is usually less than 24 hours old. Then name the version, as described below. For
+spool there is a second cause: upstream may have deleted every version that reel-registry approved. Naming one doesn't help then, so
+wait until a newer one is approved.
 
 To remove an app, close it, delete its line from `~/.config/mise/config.toml` and name it in `mise prune`:
 
