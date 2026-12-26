@@ -6,8 +6,8 @@ Install desktop apps from GitHub by listing them in your mise config. Launchers 
 reel doesn't install anything itself. [mise](https://mise.jdx.dev) does the downloading, verification, versioning and
 removal (`mise prune`), through its `aqua:` backend. reel adds two things:
 
-- **[reel-registry](https://github.com/uxsoft/reel-registry)** is an aqua registry of desktop apps. Its CI scans every
-  upstream release before it can be installed, and builds the platforms upstream doesn't ship.
+- **[reel-registry](https://github.com/uxsoft/reel-registry)** is an aqua registry of desktop apps and a few terminal
+  programs. Its CI scans every upstream release before it can be installed, and builds the platforms upstream doesn't ship.
 - **`reel`** is a small Rust helper that a mise hook runs. It creates and removes `.desktop` files and icons on Linux,
   and copies `.app` bundles into `~/Applications` on macOS.
 
@@ -38,6 +38,11 @@ starts with `mc`:
 mise use -g aqua:mc-rs
 mc
 ```
+
+`aqua:mc-rs` takes over the `mc` command from Midnight Commander and the MinIO client: where mise is active, `mc` starts
+mc-rs, also in scripts you run from there. If you need one of those as `mc`, don't install mc-rs this way.
+
+If mise finds no version, the newest release is less than 24 hours old. Then name the version, as described below.
 
 To remove an app, close it, delete its line from `~/.config/mise/config.toml` and name it in `mise prune`:
 

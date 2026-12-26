@@ -6,7 +6,7 @@ reel lets you install third-party desktop apps from GitHub the way mise installs
 file, and launchers and icons appear and disappear with them. We write two things ourselves:
 
 1. **`uxsoft/reel-registry`**: an aqua registry with one recipe per app. Its CI scans every upstream
-   version before mise can install it (except the first one in a new recipe, §7.3), and builds the platforms upstream
+   version before mise can install it (except usually the first one in a new recipe, §7.3), and builds the platforms upstream
    doesn't ship.
 2. **`reel`**: a small Rust helper (this repo). A global mise hook calls it after every install and uninstall. It creates or
    removes the desktop integration: `.desktop` files and icons on Linux, and the `.app` in `~/Applications` on macOS.
@@ -155,7 +155,7 @@ uxsoft/reel-registry
 │   ├── lib.sh                              # shared helpers
 │   └── madonchik123/SteamInRust/build.sh   # gap build: linux-x64 (plus patches/, if upstream needs them)
 ├── candidates/<owner>/<repo>/<version>.json  # a version being checked, added by watch.yml's PR (§7.1)
-├── scans/<owner>/<repo>/<version>.json     # scan records of approved versions (§7.2), except the first in a new recipe (§7.3)
+├── scans/<owner>/<repo>/<version>.json     # scan records of approved versions (§7.2), often not the first one (§7.3)
 ├── schema/                           # JSON Schemas: reel.toml, candidates/, scans/, build.json (and samples that test them)
 ├── policy/                           # conftest policies for lint: aqua's, plus reel's aliases and allow-list
 │                                     # yara-ignore.txt: YARA rules with known false positives
@@ -519,9 +519,12 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 - **Start check.** With `scan.version_args` the program is started. Without it, the check covers the architecture and the
   glibc version (Linux) or the code signature (macOS). `reel desktop sync` isn't part of it: the end-to-end tests cover it.
   The signature is checked on a copy of the `.app` without the link that mise adds when a recipe renames the program (§8.2).
-- **Command-line programs.** A package without a `reel.toml`, such as reel itself or mc-rs, is one. The scan then only looks
-  for the program in the archive, and starts it with `--version`. `files[].name` in the recipe is the command users type. If
-  it differs from the program's name (`src`), mise puts a link with that name next to the program: mc-rs starts with `mc`.
+- **Command-line programs.** A package without a `reel.toml`, such as reel itself or mc-rs, is one. Only the
+  Files check is smaller for it: it just looks for the program in the archive, as there are no desktop files. All other
+  checks run as usual, including the malware scans. The start check runs the program with `--version`.
+- **Command names.** `files[].name` in the recipe is the command users type. If it differs from the file name in `src` (the
+  last part of the path), mise puts a link with that name next to the program. So mc-rs, whose program is `mc-rs`, starts
+  with `mc`.
 - **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
   the app can't change. Only one job sees the VirusTotal key, and no job in `scan.yml` can change code, PRs or releases.
   Its last job may start workflows, which it needs to start `approve.yml`.
@@ -551,9 +554,16 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 
 - **New recipes** arrive as normal PRs, and a maintainer merges them. Only `lint.yml` runs on such a PR: `scan.yml` needs a
   candidate file, and `approve.yml` refuses a PR that changes anything else. So **the first version in a new recipe isn't
-  scanned.** It relies on the maintainer's review and has no scan record. Every later version goes through the scan. The
-  three seed apps started this way. A platform that needs a gap build only becomes available with the first scanned
-  version, because an approved version without a scan record isn't built (§6).
+  scanned automatically.** Without the steps below, it relies on the maintainer's review and has no scan record. The three
+  seed apps and reel started this way. Every later version goes through the scan. A platform that needs a gap build only
+  becomes available with the first scanned version, because an approved version without a scan record isn't built (§6).
+- **Scanning a first version by hand.** mc-rs 0.2.24 was scanned before its recipe was merged, and has a scan record. New
+  recipes should do the same if upstream has an older release:
+  1. Push a branch `test/<app>` with the recipe, whose allow-list names only the older release.
+  2. Open a PR against that branch that adds only the candidate file of the version to scan.
+  3. Start `lint.yml` and `scan.yml` on the PR's branch. If everything passes, `approve.yml` merges the PR into `test/<app>`.
+  4. Copy the candidate file and the scan record into the PR with the real recipe, which lists only the scanned version.
+     Then delete the test branch.
 - **Yanking**: `yank.yml` (inputs `app`, `version`, `reason`), or a PR by a maintainer, removes the tag from the list and
   adds a `Version == "vX"` override with an error message (§5.1). The workflow pushes straight to `main` and writes the
   reason to the scan record. `mise upgrade` then moves users off the version, and the error tells anyone who pinned it.
@@ -705,17 +715,17 @@ decided the same way.
 - **In reel-registry** it is `pkgs/uxsoft/reel/registry.yaml`, with `github_artifact_attestations.signer_workflow` set to
   `release.yml`. The attestation is in reel's own repo, so mise verifies it (unlike those of gap builds, §6). There is no `reel.toml`,
   because reel isn't a desktop app. Later versions go through the same scan gate as every other app. The first one, v0.1.0,
-  wasn't scanned, as in any new recipe (§7.3).
+  wasn't scanned (§7.3).
 
 ## 9. Security model
 
 The chain from upstream to the user's desktop:
 
-1. **Registry review**: each recipe is a human-merged PR, and that review is all that covers its first version (§7.3). After
-   that, only the bot adds versions to the allow-list, and only after the scans pass.
+1. **Registry review**: each recipe is a human-merged PR, and that review is all that covers its first version, unless it was
+   scanned by hand, as for mc-rs (§7.3). After that, only the bot adds versions to the allow-list, and only after the scans pass.
 2. **Registry scans** (section 7): malware (VirusTotal, ClamAV, YARA) and a smoke install. Dependency CVEs and repo health
    are recorded, but don't block.
-3. **Allow-list**: mise can resolve only approved versions: the first one in a recipe, and scanned ones after it. Newer
+3. **Allow-list**: mise can resolve only approved versions: the first one in a recipe (§7.3), and scanned ones after it. Newer
    upstream releases fail closed.
 4. **Integrity on the client**: mise checks the checksum from the recipe and records it in `mise.lock`. A later
    install from the lockfile must match it.
@@ -727,7 +737,7 @@ The chain from upstream to the user's desktop:
    `aqua.registries` means trusting reel-registry, just as using mise means trusting its bundled registry.
 
 Not covered:
-- The first version in a new recipe, which nobody scans (§7.3).
+- The first version in a new recipe, if nobody scanned it by hand (§7.3). That applies to the three seed apps and reel.
 - What an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub itself.
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
@@ -758,14 +768,18 @@ Not covered:
   `diskutil`). We track it.
 - **Registry visibility**: mise searches `aqua.registries` before its bundled registry, so a reel recipe overrides
   any upstream aqua recipe with the same `owner/repo`. This is what we want for apps we support, but the registry
-  should list only desktop apps, so it never shadows unrelated CLI tools.
+  must not replace the recipes of unrelated CLI tools. So it lists desktop apps, and of terminal programs only
+  our own. So far those are reel and mc-rs.
+- **Command names**: a recipe's command can hide another program of the same name, because mise puts its folders first in
+  `PATH`. mc-rs does this on purpose: `mc` is also the command of Midnight Commander and the MinIO client. A recipe should
+  take a well-known command only if that is a deliberate choice, and the README has to say so.
 - **glibc only**: musl distros (Alpine, Void-musl) aren't supported.
 
 ## 11. Future work
 
 - A sandbox: bubblewrap or landlock profiles in `reel.toml`, which reel would put in the `.desktop` `Exec` line.
-- Scanning the first version of a new app: the recipe starts with an empty allow-list, and the watcher proposes the first
-  version. Today `watch.py` and the lint policy accept an empty list only when a version was yanked.
+- Scanning the first version of a new app automatically, instead of by hand (§7.3): the recipe starts with an empty
+  allow-list, and the watcher proposes the first version. Today `watch.py` and the lint policy accept an empty list only when a version was yanked.
 - A human review gate for version bumps whose file layout changes (new binaries, new desktop actions).
 - Encouraging upstreams to publish attestations and Linux builds, so gap builds can be retired.
 - linux-arm64, musl targets, Windows (`.lnk` and Start menu).
