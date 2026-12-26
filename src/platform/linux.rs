@@ -227,8 +227,16 @@ fn icon_extension(path: &Path) -> Option<&str> {
 fn validate(name: &str, text: &str) -> Result<()> {
     let dir = tempfile::tempdir().context("cannot create a temporary folder")?;
     let file = dir.path().join(name);
-    fs::write(&file, text).with_context(|| format!("cannot write {}", file.display()))?;
+    fs::write(&file, known_keys(text))
+        .with_context(|| format!("cannot write {}", file.display()))?;
     run(VALIDATE, [&file])
+}
+
+/// Ubuntu 22.04's validator calls this key an error, because it is older than the key.
+fn known_keys(text: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| !line.starts_with("SingleMainWindow="))
+        .collect()
 }
 
 /// Runs a tool of the desktop. It's fine if it isn't installed.
@@ -243,6 +251,15 @@ mod tests {
         registry::Package,
         sidecar::{IconFile, LinuxFiles},
     };
+
+    #[test]
+    fn a_key_that_old_validators_lack_is_not_checked() {
+        let text = "[Desktop Entry]\nName=X\nSingleMainWindow=true\nType=Application";
+        assert_eq!(
+            known_keys(text),
+            "[Desktop Entry]\nName=X\nType=Application"
+        );
+    }
 
     fn app(tree: &[&str], icons: &[(&str, &str, &str)]) -> App {
         App {

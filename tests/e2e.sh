@@ -118,7 +118,10 @@ check_app() {
   id=$(desktop_id "$name")
   entry="$applications/$id.desktop"
   [ -f "$entry" ] || fail "$entry is missing"
-  desktop-file-validate "$entry" || fail "$entry is invalid"
+  # Ubuntu 22.04's validator is older than SingleMainWindow and calls it an error.
+  mkdir -p "$HOME/validate"
+  grep -v '^SingleMainWindow=' "$entry" >"$HOME/validate/$id.desktop"
+  desktop-file-validate "$HOME/validate/$id.desktop" || fail "$entry is invalid"
   grep -qx "X-Reel-Version=$version" "$entry" || fail "$entry isn't for $version"
   while IFS= read -r line; do
     program=$(sed -E 's/^(Try)?Exec=//; s/^"([^"]*)".*/\1/; s/ .*//' <<<"$line")
