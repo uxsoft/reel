@@ -42,6 +42,31 @@ mc
 `aqua:mc-rs` takes over the `mc` command from Midnight Commander and the MinIO client: where mise is active, `mc` starts
 mc-rs, also in scripts you run from there. If you need one of those as `mc`, don't install mc-rs this way.
 
+### Rattle: spool and coil
+
+> **Not available yet.** [uxsoft/rattle](https://github.com/uxsoft/rattle) has no release so far. Until reel-registry has scanned the
+> first one, mise doesn't find `aqua:spool`.
+
+```sh
+mise use -g aqua:spool                # the toolchain manager, like rustup
+spool default stable                  # downloads the toolchain with rattle and coil: about 345 MB, 3.3 GB unpacked
+coil new hello && cd hello && coil run
+```
+
+[spool](https://github.com/uxsoft/rattle) manages toolchains for Anthropic's [Rattle](https://github.com/anthropics/rattle) language.
+These are unofficial builds of a research preview.
+
+- **It runs only on x86-64 Linux**, on a processor with AVX2. It needs `tar`, `zstd` and `curl`.
+- **The commands are `spool`, `rattle`, `coil`, `rattle-format` and `antt`.** All of them are spool, which starts the program of
+  the toolchain you selected. Until there is one, they tell you to run `spool default stable`.
+- **Update spool with `mise upgrade`** and the toolchain with `spool update`. `spool self update` doesn't work here.
+- **To remove it,** run `spool self uninstall` first, which deletes the toolchains in `~/.spool`. mise doesn't know about them. Then
+  remove spool as described [below](#versions-and-removal).
+- **Don't also install it with `spool-init.sh`.** Both put the same commands on `PATH`.
+- **Old versions disappear.** Upstream keeps only its newest 30 releases of spool, so an older version that you pinned can't be
+  installed again. Toolchains are kept.
+- **reel-registry scans spool, not the toolchains.** spool checks those against the SHA-256 in its own releases.
+
 ### Claude and Codex
 
 ```sh

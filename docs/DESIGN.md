@@ -586,6 +586,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   VirusTotal gets every program and library in them. The smoke test, which comes after those checks, does run a part of the file: it calls the
   AppImage with `--appimage-extract`, so its built-in runtime runs on every scan, although the app itself doesn't start without
   `scan.version_args`. The test then installs WebKitGTK and GStreamer, and fails if a library is still missing.
+- **Bare programs.** Upstream may publish a Linux program as it is, without an archive, as spool does. The recipe then has `format: raw`
+  and one file, and the scan treats that file like an unpacked archive. It refuses anything that isn't an ELF program.
 - **Large files.** VirusTotal takes files of up to 650 MB. Of a larger archive, such as ChatGPT for macOS, the scan uploads the unpacked contents
   in several zip files below that limit, and says so in the record.
 - **Failing closed.** A blocking check that didn't run counts as failed. ClamAV and YARA first have to detect a test file.
@@ -599,7 +601,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   checks run as usual, including the malware scans. The start check runs the program with `--version`.
 - **Command names.** `files[].name` in the recipe is the command users type. If it differs from the file name in `src` (the
   last part of the path), mise puts a link with that name next to the program. So mc-rs, whose program is `mc-rs`, starts
-  with `mc`.
+  with `mc`. Several entries with the same `src` give one program several commands. spool uses this: started as `rattle` or
+  `coil`, it runs that program of the selected toolchain. The scan checks such a file once.
 - **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
   the app can't change. Only one job sees the VirusTotal key, and no job in `scan.yml` can change code, PRs or releases.
   Its last job may start workflows, which it needs to start `approve.yml`.
@@ -633,12 +636,15 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   seed apps and reel started this way. Every later version goes through the scan. A platform that needs a gap build only
   becomes available with the first scanned version, because an approved version without a scan record isn't built (§6).
 - **Scanning a first version by hand.** mc-rs 0.2.24 was scanned before its recipe was merged, and has a scan record. New
-  recipes should do the same if upstream has an older release:
+  recipes should do the same:
   1. Push a branch `test/<app>` with the recipe, whose allow-list names only the older release.
   2. Open a PR against that branch that adds only the candidate file of the version to scan.
   3. Start `lint.yml` and `scan.yml` on the PR's branch. If everything passes, `approve.yml` merges the PR into `test/<app>`.
   4. Copy the candidate file and the scan record into the PR with the real recipe, which lists only the scanned version.
      Then delete the test branch.
+
+  If upstream has no older release, the allow-list in step 1 names a tag that doesn't exist, below the version to scan. For
+  spool that is `v0.5.0`. The placeholder must not reach `main`.
 - **Yanking**: `yank.yml` (inputs `app`, `version`, `reason`), or a PR by a maintainer, removes the tag from the list and
   adds a `Version == "vX"` override with an error message (§5.1). The workflow pushes straight to `main` and writes the
   reason to the scan record. `mise upgrade` then moves users off the version, and the error tells anyone who pinned it.
@@ -823,6 +829,8 @@ Not covered:
 - What an app does at runtime (no sandbox), a compromised upstream that passes every scan, and trust in GitHub itself.
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
+- **What an app downloads later.** spool, for example, downloads toolchains from its upstream's releases and checks them against the
+  SHA-256 there. The registry scans only spool itself.
 - **Vendors' own servers.** For Claude and Codex, the watcher trusts the vendor's apt signing key, which is pinned in the recipe.
   The macOS feeds aren't signed as a whole, so there the scan checks that Apple's signature names the vendor's team.
   Their source is closed, so nothing checks their dependencies.
@@ -858,10 +866,13 @@ Not covered:
 - **Registry visibility**: mise searches `aqua.registries` before its bundled registry, so a reel recipe overrides
   any upstream aqua recipe with the same `owner/repo`. This is what we want for apps we support, but the registry
   must not replace the recipes of unrelated CLI tools. So it lists desktop apps, and of terminal programs only
-  our own. So far those are reel and mc-rs.
+  our own. So far those are reel, mc-rs and spool.
 - **Command names**: a recipe's command can hide another program of the same name, because mise puts its folders first in
   `PATH`. mc-rs does this on purpose: `mc` is also the command of Midnight Commander and the MinIO client. A recipe should
   take a well-known command only if that is a deliberate choice, and the README has to say so.
+- **Upstreams that delete old releases**: uxsoft/rattle keeps only its newest 30 releases of spool, and makes one on every push. An
+  approved version that upstream deleted stays on the allow-list, but can't be installed any more, also not from a `mise.lock`.
+  If scans stay blocked for 30 releases, no approved version is left to install.
 - **glibc only**: musl distros (Alpine, Void-musl) aren't supported.
 
 ## 11. Future work
