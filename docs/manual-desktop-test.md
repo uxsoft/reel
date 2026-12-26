@@ -9,7 +9,7 @@ It uses your real home folder, a download of about 240 MB, and one new login on 
 
 ```sh
 ls -d ~/.local/share/icons/hicolor                # does it exist? Note the answer.
-ls {~/.local/share,/usr/share,/usr/local/share}/applications/ 2>/dev/null | grep -iE 'disktree|girard|steam-in-rust'
+ls {~/.local/share,/usr/share,/usr/local/share}/applications/ 2>/dev/null | grep -iE 'disktree|girard|steam-in-rust|bambu'
 mise --version
 cp ~/.config/mise/config.toml ~/mise-config-backup.toml     # skip if you have none yet
 ```
@@ -56,7 +56,10 @@ To remove them, close them, delete their lines from the config, and run `mise pr
 
 ### Bambu Studio
 
-It is a download of about 190 MB, and needs Ubuntu or Pop!_OS 24.04 or newer, or Arch.
+Only once the app is in reel-registry: `mise ls-remote aqua:bambu-studio` has to list a version.
+
+It is a download of about 190 MB, and needs Ubuntu or Pop!_OS 24.04 or newer, or Arch. If step 1 found another Bambu Studio, or
+`flatpak list | grep -i bambu` does, remove that one first. Otherwise you may be testing the other copy, most of all with the links and files below.
 
 ```sh
 mise use -g aqua:bambu-studio

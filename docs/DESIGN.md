@@ -366,7 +366,16 @@ name = "steam-in-rust"
 app = "SteamInRust.app"
 ```
 
-### 5.5 Apps that aren't on GitHub: Claude and Codex
+### 5.5 Apps that mise can't get from GitHub directly: Claude, Codex and Bambu Studio
+
+These recipes have a `vendor.toml`, which tells the watcher and the scan where the vendor publishes. It has one of two forms:
+
+- `[apt]` and `[macos]`, for an app on its vendor's own server: the apt repository with its pinned signing key, the macOS
+  feed, and the Apple team that signs the app.
+- `[github]`, for an app whose GitHub releases lack checksums or have file names that a recipe can't spell out: the
+  repository, the Apple team, and a regular expression for each platform's file.
+
+#### On the vendor's own server: Claude and Codex
 
 `anthropic.com/claude-desktop` and `openai.com/codex-desktop` come from their vendors' own servers. OpenAI merged Codex into the ChatGPT app
 in July 2026, so `codex-desktop` installs that app, and its launcher says "ChatGPT". Three things differ from the other recipes:
@@ -374,8 +383,8 @@ in July 2026, so `codex-desktop` installs that app, and its launcher says "ChatG
 - **Versions.** mise can list versions only from GitHub. For each new version, the watcher publishes a release in
   reel-registry, tagged `claude-desktop-<version>` or `codex-desktop-<version>`. It holds `SHA256SUMS` and `vendor.json` (the
   addresses), and nothing of the vendor's, because these apps are proprietary. The recipe names reel-registry as its repo, with a `version_prefix`, and has
-  `type: http` with the vendor's URL. mise checks the download against our `SHA256SUMS`. So these two are better protected
-  than the GitHub apps: if a vendor replaces the file of an approved version, the install fails.
+  `type: http` with the vendor's URL. mise checks the download against our `SHA256SUMS`. So apps with a `vendor.toml` are better protected
+  than the other GitHub apps: if a vendor replaces the file of an approved version, the install fails.
 - **`.deb` on Linux.** mise can't unpack this format. The recipe has `format: raw`, so mise saves the package under the command's
   name, and reel unpacks it (`[linux.deb]`, §8.2). Until reel has run, the command doesn't work.
 - **URLs with a hash.** The URL of Claude's macOS zip holds a different hash for every version. It is a template variable
@@ -391,18 +400,18 @@ in July 2026, so `codex-desktop` installs that app, and its launcher says "ChatG
             default: 36341367c8cb1f07dc05a61b28902830e86018f4
 ```
 
-`vendor.toml` next to the recipe tells the watcher and the scan where the vendor publishes: the apt repository with its
-pinned signing key, the macOS feed, and the Apple team that signs the app.
-
 The commands are `claude-desktop` and `codex-desktop`, because `claude` and `codex` are the command-line programs. On macOS,
 naming the program in the recipe would put `Claude.app/Contents/MacOS` on `PATH`, and on a disk that ignores case, `claude` would
 start the desktop app. So the recipe names the whole app (`src: Claude.app`, `link: bin/claude-desktop`). mise then makes a link to the
 app in `bin`, and reel replaces it with a script that starts the program (`macos.command`). A link to the program wouldn't do:
 both apps look for their files from the path they were started with, and fail (tested on macOS 26).
 
-**Bambu Studio** (`bambulab.com/bambu-studio`) is on GitHub, but uses the same way, because mise can't use its releases directly:
+#### On GitHub, but without checksums or fixed file names: Bambu Studio
 
-- They have no checksum file. Our `SHA256SUMS` holds the sha256 that GitHub lists for each file, so a file that upstream replaces
+`bambulab.com/bambu-studio` is on GitHub, but mise can't use its releases directly. So reel-registry publishes a release for each version here too,
+tagged `bambu-studio-<version>`:
+
+- Upstream's releases have no checksum file. Our `SHA256SUMS` holds the sha256 that GitHub lists for each file, so a file that upstream replaces
   later no longer installs.
 - The file names hold the build time, and their spelling changes between releases. Its `vendor.toml` has `[github]` with a regular expression per
   platform, and the names that match become the recipe's `vars` (`linux_file`, `macos_file`).
@@ -503,8 +512,8 @@ watch (hourly) ──► PR "disktree 0.11.0 → 0.12.0"
                      │     │  (warns only)
                      │     ├ OpenSSF Scorecard for the upstream repo (warns only, the score is recorded)
                      │     ├ every file reel.toml names is in the archive, desktop-file-validate
-                     │     └ smoke test: `mise install` + start check in ubuntu:22.04 (x64) and
-                     │        archlinux containers, and on macos-15
+                     │     └ smoke test: `mise install` + start check in ubuntu:22.04 (x64, or 24.04:
+                     │        see `scan.ubuntu` in §5.6) and archlinux containers, and on macos-15
                      │
                      └─► approve
                            ├ all blocking checks green, and lint.yml too → bot adds the tag to version_constraint,
@@ -573,8 +582,10 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   warn that the source is closed.
 - **`[github]` apps.** The provenance check compares the files with what upstream's release has now, and Scorecard looks at upstream's
   repository. osv-scanner and cargo audit don't run.
-- **AppImages.** The scan unpacks them with `unsquashfs`, without starting them. ClamAV and YARA check the contents too, and VirusTotal gets
-  every program and library in them. The smoke test installs WebKitGTK and GStreamer, and fails if a library is still missing.
+- **AppImages.** The malware checks unpack them with `unsquashfs`, without running anything. ClamAV and YARA check the contents too, and
+  VirusTotal gets every program and library in them. The smoke test, which comes after those checks, does run a part of the file: it calls the
+  AppImage with `--appimage-extract`, so its built-in runtime runs on every scan, although the app itself doesn't start without
+  `scan.version_args`. The test then installs WebKitGTK and GStreamer, and fails if a library is still missing.
 - **Large files.** VirusTotal takes files of up to 650 MB. Of a larger archive, such as ChatGPT for macOS, the scan uploads the unpacked contents
   in several zip files below that limit, and says so in the record.
 - **Failing closed.** A blocking check that didn't run counts as failed. ClamAV and YARA first have to detect a test file.
