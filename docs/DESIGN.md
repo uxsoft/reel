@@ -519,8 +519,9 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 - **Start check.** With `scan.version_args` the program is started. Without it, the check covers the architecture and the
   glibc version (Linux) or the code signature (macOS). `reel desktop sync` isn't part of it: the end-to-end tests cover it.
   The signature is checked on a copy of the `.app` without the link that mise adds when a recipe renames the program (§8.2).
-- **Command-line programs.** A package without a `reel.toml`, such as reel itself, is one. The scan then only looks for the
-  program in the archive, and starts it with `--version`.
+- **Command-line programs.** A package without a `reel.toml`, such as reel itself or mc-rs, is one. The scan then only looks
+  for the program in the archive, and starts it with `--version`. `files[].name` in the recipe is the command users type. If
+  it differs from the program's name (`src`), mise puts a link with that name next to the program: mc-rs starts with `mc`.
 - **Isolation.** The smoke test runs the app, so it comes last and gets no secrets. Results travel as job outputs, which
   the app can't change. Only one job sees the VirusTotal key, and no job in `scan.yml` can change code, PRs or releases.
   Its last job may start workflows, which it needs to start `approve.yml`.

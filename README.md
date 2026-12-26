@@ -31,6 +31,14 @@ Now install apps by their short names:
 mise use -g aqua:disktree             # installs the app, its launcher and its icon
 ```
 
+Some are terminal programs, which you start by their command. [mc-rs](https://github.com/uxsoft/mc-rs), a file manager,
+starts with `mc`:
+
+```sh
+mise use -g aqua:mc-rs
+mc
+```
+
 To remove an app, close it, delete its line from `~/.config/mise/config.toml` and name it in `mise prune`:
 
 ```sh
