@@ -82,6 +82,22 @@ sudo apparmor_parser -r /etc/apparmor.d/reel-apps
 These files are in your home folder, so any program you run could replace them and get the same permission. If you moved
 mise's folder with `MISE_DATA_DIR`, change the path.
 
+### Bambu Studio
+
+```sh
+mise use -g aqua:bambu-studio         # Bambu Lab's slicer for 3D printers
+```
+
+- **On Linux it needs Ubuntu or Pop!_OS 24.04 or newer, or Arch.** It doesn't start on 22.04, whose glibc is too old.
+- **It needs FUSE and WebKitGTK 4.1**, because it is an AppImage that uses the system's libraries. Most desktops have both. If it
+  doesn't start, install `fuse3 libwebkit2gtk-4.1-0` on Ubuntu, or `fuse3 webkit2gtk-4.1` on Arch.
+- **Update it with `mise upgrade`.** When the app announces a new version, it only opens the download in your browser. mise offers
+  the version once reel-registry has scanned it.
+- **The network plugin isn't scanned.** If you want to print over the network, the app downloads this closed-source plugin from Bambu Lab
+  itself.
+- **Bambu Lab withdraws old versions.** From 28 December 2026 it no longer offers 2.8.4 and older. A version you pin can stop being
+  installable, but one that is installed keeps working.
+
 ## Versions and removal
 
 If mise finds no version, the newest release is less than 24 hours old. Then name the version, as described below.

@@ -400,6 +400,18 @@ start the desktop app. So the recipe names the whole app (`src: Claude.app`, `li
 app in `bin`, and reel replaces it with a script that starts the program (`macos.command`). A link to the program wouldn't do:
 both apps look for their files from the path they were started with, and fail (tested on macOS 26).
 
+**Bambu Studio** (`bambulab.com/bambu-studio`) is on GitHub, but uses the same way, because mise can't use its releases directly:
+
+- They have no checksum file. Our `SHA256SUMS` holds the sha256 that GitHub lists for each file, so a file that upstream replaces
+  later no longer installs.
+- The file names hold the build time, and their spelling changes between releases. Its `vendor.toml` has `[github]` with a regular expression per
+  platform, and the names that match become the recipe's `vars` (`linux_file`, `macos_file`).
+- Its versions have four numbers with leading zeros, such as `02.09.02.65`. The watcher accepts those besides semver.
+
+On Linux it ships only AppImages. mise saves the one for Ubuntu 24.04 as it is (`format: raw`), and it runs through FUSE. reel doesn't unpack it, so
+the registry supplies the `.desktop` file and the icons. The file for Ubuntu 22.04 is no alternative: that of 02.09.02.65 needs
+`libtiff.so.5`, which newer systems don't have. The other one needs glibc 2.38, so the app doesn't run on 22.04.
+
 ### 5.6 Sidecar schema (`reel.toml`)
 
 | Key | Meaning |
@@ -415,6 +427,7 @@ both apps look for their files from the path they were started with, and fail (t
 | `macos.app` | Path in the install dir of the `.app` bundle. |
 | `macos.command` | `{file, program}`: `file` is the path in the install dir of the link that mise made for the command, and `program` the path of the program in the app. reel replaces the link with a script that starts the program. For apps that can't be started through a link. Needs reel 0.2.0. |
 | `scan.version_args` | Arguments that make the program print something and exit with 0 without opening a window, e.g. `["--version"]`. The smoke test starts the program with them (§7.2). The reel helper ignores `[scan]`. |
+| `scan.ubuntu` | `"24.04"` runs the smoke test there instead of on Ubuntu 22.04, for apps that don't support the older one. |
 | `watch.prerelease` | `true` lets the release watcher propose upstream pre-releases (§7.1). The reel helper ignores `[watch]`. |
 
 Variables: `{version}` (without the `v`), `{arch}` (`x86_64`; `aarch64` on macOS), `{install_dir}` (the mise install path).
@@ -506,7 +519,7 @@ apps by reading `pkgs/**/registry.yaml`, so merging a recipe is enough to have a
 that uses `version_filter` or `version_source`: the watcher doesn't support those, proposes nothing for the app, and
 marks every run as failed until the recipe changes.
 
-- **Which version.** The highest semver release above the newest approved one, ignoring drafts, yanked and rejected
+- **Which version.** The highest release above the newest approved one, ignoring drafts, yanked and rejected
   versions, and pre-releases (unless `watch.prerelease` is set). Older backports aren't proposed. They stay blocked,
   because they aren't on the allow-list.
 - **The PR.** The branch is `watch/<owner>/<repo>/<version>`, labelled `version-bump`. It adds only
@@ -532,6 +545,8 @@ marks every run as failed until the recipe changes.
   pinned key, reads the macOS feed, and takes the newest version that both platforms have. The sha256 of the `.deb` is in the
   signed index. The macOS feed has none, so that file is downloaded once. Then it publishes the release, and the watcher opens
   the PR as usual. The `commit` in the candidate file is the one of reel-registry that the release is tagged at.
+  For an app with `[github]` in its `vendor.toml`, `vendor.py` takes the newest release that isn't a pre-release and has exactly one
+  matching file per platform. A release that lacks one is left for a later run, and several matches are an error.
 - **Rate limits.** Upstream responses are cached between runs and requested conditionally. A 304 is free. GitHub
   hashes the token into its ETags and `GITHUB_TOKEN` is new in every run, so the watcher derives the ETag from the cached
   body. If GitHub changes that formula, requests answer 200 again and the run logs a warning.
@@ -556,6 +571,10 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
 - **Vendor apps** (§5.5). The checksum check compares the files with our own `SHA256SUMS`, and for the `.deb` also with the signed apt index at the time of the
   release. On macOS the smoke test requires a signature by the vendor's Apple team. osv-scanner, cargo audit and Scorecard only
   warn that the source is closed.
+- **`[github]` apps.** The provenance check compares the files with what upstream's release has now, and Scorecard looks at upstream's
+  repository. osv-scanner and cargo audit don't run.
+- **AppImages.** The scan unpacks them with `unsquashfs`, without starting them. ClamAV and YARA check the contents too, and VirusTotal gets
+  every program and library in them. The smoke test installs WebKitGTK and GStreamer, and fails if a library is still missing.
 - **Large files.** VirusTotal takes files of up to 650 MB. Of a larger archive, such as ChatGPT for macOS, the scan uploads the unpacked contents
   in several zip files below that limit, and says so in the record.
 - **Failing closed.** A blocking check that didn't run counts as failed. ClamAV and YARA first have to detect a test file.

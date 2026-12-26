@@ -594,6 +594,24 @@ mod tests {
         assert_eq!(app.linux, LinuxFiles::default());
     }
 
+    /// Like Bambu Studio: mise saves an AppImage under the command's name, and the version has
+    /// four numbers.
+    #[test]
+    fn appimage_with_registry_files() {
+        let (_temp, dir) = install(&["steam-in-rust"]);
+        let text = "app_id = 'x'
+            [linux.desktop]
+            registry_file = 'files/steam-in-rust.desktop'
+            exec = '{install_dir}/steam-in-rust'
+            [scan]
+            ubuntu = '24.04'";
+        let package = "madonchik123/SteamInRust";
+        let app = resolve_text(text, package, "02.09.02.65", &dir, Os::Linux).unwrap();
+        assert_eq!(app.version, "02.09.02.65");
+        let exec = app.linux.desktop.unwrap().exec.unwrap();
+        assert_eq!(exec, dir.join("steam-in-rust"));
+    }
+
     #[test]
     fn invalid_samples_of_the_registry() {
         let mut count = 0;

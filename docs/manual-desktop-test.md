@@ -54,6 +54,22 @@ mise use -g aqua:claude-desktop aqua:codex-desktop
 
 To remove them, close them, delete their lines from the config, and run `mise prune aqua:claude-desktop aqua:codex-desktop`.
 
+### Bambu Studio
+
+It is a download of about 190 MB, and needs Ubuntu or Pop!_OS 24.04 or newer, or Arch.
+
+```sh
+mise use -g aqua:bambu-studio
+```
+
+1. Is **Bambu Studio** in the launcher with its icon, and does its window open?
+2. Does the running app have its own icon in the dock, and not a generic one?
+3. Open an `.stl` file from the file manager with it.
+4. On makerworld.com, choose to open a model in Bambu Studio. That tests the `bambustudio://` links.
+5. Does signing in work, and does it find your printer?
+
+To remove it, close it, delete its line from the config, and run `mise prune aqua:bambu-studio`.
+
 ## 4. New login
 
 Only if `hicolor` didn't exist in step 1 and icons were missing in step 3. Save your work, log out and in again, and repeat
