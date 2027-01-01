@@ -630,6 +630,27 @@ mod tests {
         }
     }
 
+    /// The launcher has a second action, and TryExec names the program too.
+    #[test]
+    fn ghostty_appimage() {
+        let (_temp, dir) = install(&["ghostty", "Ghostty.app/Contents/Info.plist"]);
+        let program = dir.join("ghostty");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let app = resolve_seed("ghostty.org/ghostty", "1.4.0", &dir, Os::Linux);
+        assert_eq!(app.app_id, "com.mitchellh.ghostty");
+        assert_eq!(app.linux.icons.len(), 5);
+        let desktop = app.linux.desktop.as_ref().unwrap();
+        let text = fs::read_to_string(&desktop.source).unwrap();
+        let launcher = desktop_file::render(&app, desktop, &text).unwrap();
+        let exec = format!("Exec={} --gtk-single-instance=true", program.display());
+        assert_eq!(launcher.lines().filter(|l| *l == exec).count(), 2);
+        let try_exec = format!("TryExec={}", program.display());
+        assert!(launcher.lines().any(|l| l == try_exec), "{launcher}");
+
+        let app = resolve_seed("ghostty.org/ghostty", "1.4.0", &dir, Os::Macos);
+        assert_eq!(app.bundle, Some(dir.join("Ghostty.app")));
+    }
+
     #[test]
     fn invalid_samples_of_the_registry() {
         let mut count = 0;

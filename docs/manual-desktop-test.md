@@ -9,7 +9,7 @@ It uses your real home folder, a download of about 240 MB, and one new login on 
 
 ```sh
 ls -d ~/.local/share/icons/hicolor                # does it exist? Note the answer.
-ls {~/.local/share,/usr/share,/usr/local/share}/applications/ 2>/dev/null | grep -iE 'disktree|girard|steam-in-rust|bambu'
+ls {~/.local/share,/usr/share,/usr/local/share}/applications/ 2>/dev/null | grep -iE 'disktree|girard|steam-in-rust|bambu|ghostty'
 mise --version
 cp ~/.config/mise/config.toml ~/mise-config-backup.toml     # skip if you have none yet
 ```
@@ -72,6 +72,22 @@ mise use -g aqua:bambu-studio
 5. Does signing in work, and does it find your printer?
 
 To remove it, close it, delete its line from the config, and run `mise prune aqua:bambu-studio`.
+
+### Ghostty
+
+Only once the app is in reel-registry: `mise ls-remote aqua:ghostty` has to list a version. If step 1 found another Ghostty, or
+`command -v ghostty` does, remove that one first.
+
+```sh
+mise use -g aqua:ghostty
+```
+
+1. Is **Ghostty** in the launcher with its icon, and does its window open with a shell?
+2. Does the running app have its own icon in the dock, and not a generic one?
+3. Does **New Window** in the launcher's context menu open a second window?
+4. In Ghostty, does `echo $TERM` say `xterm-ghostty`, and does `top` work?
+
+To remove it, close it, delete its line from the config, and run `mise prune aqua:ghostty`.
 
 ## 4. New login
 
