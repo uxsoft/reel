@@ -22,8 +22,9 @@ mise use -g aqua:reel && reel setup
 ```
 
 The first line comes first because mise finds `aqua:reel` only through reel-registry. `reel setup` then adds the hooks to
-your global mise config. It also makes mise look for registry changes every hour instead of every week
-(`aqua.registry_cache_ttl`), so approved and withdrawn versions reach you soon. `reel doctor` checks that everything is in place.
+your global mise config. From reel 0.2.0 on, it also makes mise look for registry changes every hour instead of every week
+(`aqua.registry_cache_ttl`), so new apps and approved or withdrawn versions reach you soon. With reel 0.1.0, set that
+[yourself](#versions-and-removal). `reel doctor` checks that everything is in place.
 
 Now install apps by their short names:
 
@@ -158,6 +159,16 @@ mise use -g aqua:ghostty              # a terminal emulator
 If mise finds no version, the newest release is usually less than 24 hours old. Then name the version, as described below. For
 spool there is a second cause: upstream may have deleted every version that reel-registry approved. Naming one doesn't help then, so
 wait until a newer one is approved.
+
+If mise says `no aqua-registry found`, its copy of reel-registry may be older than the app. By default mise refreshes the copy
+only once a week. Make that every hour, then try again:
+
+```sh
+mise settings set aqua.registry_cache_ttl 1h
+```
+
+`reel setup` does this from reel 0.2.0 on. If the error stays, check the app's name, and whether this page marks it as
+"Not available yet".
 
 To remove an app, close it, delete its line from `~/.config/mise/config.toml` and name it in `mise prune`:
 
