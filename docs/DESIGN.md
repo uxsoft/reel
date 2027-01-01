@@ -366,14 +366,15 @@ name = "steam-in-rust"
 app = "SteamInRust.app"
 ```
 
-### 5.5 Apps that mise can't get from GitHub directly: Claude, Codex and Bambu Studio
+### 5.5 Apps that mise can't get from GitHub directly: Claude, Codex, Bambu Studio and Ghostty
 
-These recipes have a `vendor.toml`, which tells the watcher and the scan where the vendor publishes. It has one of two forms:
+These recipes have a `vendor.toml`, which tells the watcher and the scan where the vendor publishes. It has one of three forms:
 
 - `[apt]` and `[macos]`, for an app on its vendor's own server: the apt repository with its pinned signing key, the macOS
   feed, and the Apple team that signs the app.
 - `[github]`, for an app whose GitHub releases lack checksums or have file names that a recipe can't spell out: the
   repository, the Apple team, and a regular expression for each platform's file.
+- `[github]` with only the Linux file, and `[macos]`, for an app whose platforms come from different places.
 
 #### On the vendor's own server: Claude and Codex
 
@@ -420,6 +421,20 @@ tagged `bambu-studio-<version>`:
 On Linux it ships only AppImages. mise saves the one for Ubuntu 24.04 as it is (`format: raw`), and it runs through FUSE. reel doesn't unpack it, so
 the registry supplies the `.desktop` file and the icons. The file for Ubuntu 22.04 is no alternative: that of 02.09.02.65 needs
 `libtiff.so.5`, which newer systems don't have. The other one needs glibc 2.38, so the app doesn't run on 22.04.
+
+#### From two places: Ghostty
+
+`ghostty.org/ghostty` has no usable GitHub releases at all. Its project publishes only the macOS app, on its own server, with a
+Sparkle feed. The Linux file is the AppImage of a community project, `pkgforge-dev/ghostty-appimage`. Other ways to get a Linux
+version were worse: Ghostty 1.4 needs GTK 4.18 and libadwaita 1.7, which Ubuntu 24.04 doesn't have, so our own build would have to
+bundle GTK, and the community's `.deb` packages no longer support 24.04.
+
+- A version counts once the AppImage's release and the macOS feed both have it. The AppImage came out a day after Ghostty 1.4.0.
+- The file names hold only the version, so the recipe spells them out and needs no `vars`. Its allow-list is the usual one, in
+  `version_constraint`.
+- The AppImage brings all its libraries, also glibc, so it runs on Ubuntu 22.04 too. Its file system is DwarFS (§7.2).
+- The registry supplies the launcher and the icons. `app_id` is `com.mitchellh.ghostty`, the ID of Ghostty's windows. Upstream's
+  `DBusActivatable=true` is left out, because it needs a D-Bus service file, which reel doesn't install.
 
 ### 5.6 Sidecar schema (`reel.toml`)
 
@@ -556,6 +571,7 @@ marks every run as failed until the recipe changes.
   the PR as usual. The `commit` in the candidate file is the one of reel-registry that the release is tagged at.
   For an app with `[github]` in its `vendor.toml`, `vendor.py` takes the newest release that isn't a pre-release and has exactly one
   matching file per platform. A release that lacks one is left for a later run, and several matches are an error.
+  With `[macos]` besides it, the version must also be in the macOS feed.
 - **Rate limits.** Upstream responses are cached between runs and requested conditionally. A 304 is free. GitHub
   hashes the token into its ETags and `GITHUB_TOKEN` is new in every run, so the watcher derives the ETag from the cached
   body. If GitHub changes that formula, requests answer 200 again and the run logs a warning.
@@ -582,10 +598,12 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   warn that the source is closed.
 - **`[github]` apps.** The provenance check compares the files with what upstream's release has now, and Scorecard looks at upstream's
   repository. osv-scanner and cargo audit don't run.
-- **AppImages.** The malware checks unpack them with `unsquashfs`, without running anything. ClamAV and YARA check the contents too, and
+- **AppImages.** The malware checks unpack them with `unsquashfs` or, if they use DwarFS, with `dwarfsextract`, without running anything. ClamAV and YARA check the contents too, and
   VirusTotal gets every program and library in them. The smoke test, which comes after those checks, does run a part of the file: it calls the
   AppImage with `--appimage-extract`, so its built-in runtime runs on every scan, although the app itself doesn't start without
   `scan.version_args`. The test then installs WebKitGTK and GStreamer, and fails if a library is still missing.
+  An AppImage with its own glibc, such as Ghostty's, uses none of the system's libraries, and `ldd` would mix the two up. For it the test
+  requires `scan.version_args` and starts the app, unpacked, because the containers have no FUSE.
 - **Bare programs.** Upstream may publish a Linux program as it is, without an archive, as spool does. The recipe then has `format: raw`
   and one file, and the scan treats that file like an unpacked archive. It refuses anything that isn't an ELF program.
 - **Large files.** VirusTotal takes files of up to 650 MB. Of a larger archive, such as ChatGPT for macOS, the scan uploads the unpacked contents
@@ -837,7 +855,10 @@ Not covered:
 - **Vendors' own servers.** For Claude and Codex, the watcher trusts the vendor's apt signing key, which is pinned in the recipe.
   The macOS feeds aren't signed as a whole, so there the scan checks that Apple's signature names the vendor's team.
   Their source is closed, so nothing checks their dependencies.
-- **An app that updates itself.** Claude and Codex do this on macOS, but not on Linux. On macOS, SteamInRust, for example, downloads new releases from upstream and installs them at the next
+- **Builds by a third party.** Ghostty's Linux AppImage comes from a community project, without an attestation or a signature. So its
+  users also trust that project. The scan checks the file for malware, but not that it was built from Ghostty's source.
+- **An app that updates itself.** Claude and Codex do this on macOS, but not on Linux. Ghostty can do it on macOS too, unless its
+  config has `auto-update = off`. On macOS, SteamInRust, for example, downloads new releases from upstream and installs them at the next
   start, by default and without waiting for our scan. mise keeps showing the old version. On Linux it only announces them.
   The sync recognises such an app by its bundle ID, so it still goes away when the user removes it (§8.2, step 5).
 

@@ -135,6 +135,24 @@ mise use -g aqua:bambu-studio         # Bambu Lab's slicer for 3D printers
   A version you pin can then no longer be installed, but one that is installed stays. Write versions with all four numbers, as in
   `aqua:bambu-studio@02.09.02.65`.
 
+### Ghostty
+
+```sh
+mise use -g aqua:ghostty              # a terminal emulator
+```
+
+- **The Linux version isn't an official one.** Ghostty's project makes only the macOS app. The Linux one is the AppImage from
+  [pkgforge-dev/ghostty-appimage](https://github.com/pkgforge-dev/ghostty-appimage), a community project that builds it from
+  Ghostty's signed source.
+- **On Linux it needs FUSE.** If it doesn't start, install `fuse3`. It brings all other libraries itself.
+- **If a program says "unknown terminal" under `sudo`,** it can't find Ghostty's terminal description, because that is inside
+  the AppImage. Run this once in Ghostty:
+  ```sh
+  infocmp -x xterm-ghostty | sudo tic -x -
+  ```
+- **On macOS it can update itself,** also to versions that reel-registry hasn't scanned. To prevent that, add `auto-update = off` to
+  Ghostty's config and update with `mise upgrade`.
+
 ## Versions and removal
 
 If mise finds no version, the newest release is usually less than 24 hours old. Then name the version, as described below. For
