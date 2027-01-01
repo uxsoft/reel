@@ -72,6 +72,26 @@ These are unofficial builds of a research preview.
   does. Toolchains are kept, so you can pin those.
 - **reel-registry scans spool, not the toolchains.** spool checks those against the SHA-256 in its own releases.
 
+### Blood
+
+```sh
+mise use -g aqua:blood                # the compiler, with its standard library
+blood new hello && cd hello && blood run
+```
+
+[Blood](https://blood-lang.org) is a programming language by [anomalyco](https://github.com/anomalyco/blood). It is an early pre-alpha
+and promises no backward compatibility before 1.0.
+
+- **It needs Clang, which mise doesn't install.** On Linux, install the packages `clang` and `lld`, version 16 or newer. Those of
+  Ubuntu 22.04 are too old, so get newer ones from [apt.llvm.org](https://apt.llvm.org). A Mac needs macOS 15 or newer and the
+  Xcode Command Line Tools. Without Clang, `blood check` and `blood test --engine vm` still work, but `blood run` doesn't.
+- **On Linux it needs an Intel Haswell or AMD Zen processor**, or a newer one.
+- **Write `aqua:blood`.** Plain `mise use blood` installs it straight from GitHub, including versions that reel-registry hasn't scanned.
+- **Update it with `mise upgrade`.** `blood update` puts a second compiler in `~/.blood`, which reel-registry hasn't scanned.
+- **A project can ask for another compiler.** If its `package.blood` or `workspace.blood` pins a version you don't have, Blood offers to
+  download it to `~/.blood`, also unscanned. With `BLOOD_TOOLCHAIN_AUTO=0` in your environment it refuses instead.
+- **After removing it,** delete `~/.cache/blood` and, if it exists, `~/.blood`. mise doesn't know about them.
+
 ### Claude and Codex
 
 ```sh
