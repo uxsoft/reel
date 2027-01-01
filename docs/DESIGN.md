@@ -618,7 +618,8 @@ The logic is in `scripts/scan.py` and `scripts/approve.py`. `scan.yml` runs on t
   Files check is smaller for it: it just looks for the program in the archive, as there are no desktop files. All other
   checks run as usual, including the malware scans. The start check runs the program with `--version`.
   For spool, osv-scanner and cargo audit have nothing to check: its only lockfile is a `Coil.lock`, which they can't read. So its
-  record only warns about that, and known advisories in its dependencies don't show up.
+  record only warns about that, and known advisories in its dependencies don't show up. The same goes for Blood, whose source
+  has no lockfile that they know.
 - **Command names.** `files[].name` in the recipe is the command users type. If it differs from the file name in `src` (the
   last part of the path), mise puts a link with that name next to the program. So mc-rs, whose program is `mc-rs`, starts
   with `mc`. Several entries with the same `src` give one program several commands. spool uses this: started as `rattle` or
@@ -851,7 +852,8 @@ Not covered:
 - An upstream that replaces the files of a release after its approval, together with the checksum file. The registry can't
   pin the scanned sha256, so only an existing `mise.lock` notices. Upstreams can prevent it with immutable releases.
 - **What an app downloads later.** spool, for example, downloads toolchains from its upstream's releases and checks them against the
-  SHA-256 there. The registry scans only spool itself, and not its dependencies for advisories (§7.2).
+  SHA-256 there. The registry scans only spool itself, and not its dependencies for advisories (§7.2). Blood downloads other versions
+  of its compiler with `blood update`, or after asking, when a project pins one. Those aren't scanned either.
 - **Vendors' own servers.** For Claude and Codex, the watcher trusts the vendor's apt signing key, which is pinned in the recipe.
   The macOS feeds aren't signed as a whole, so there the scan checks that Apple's signature names the vendor's team.
   Their source is closed, so nothing checks their dependencies.
@@ -890,7 +892,8 @@ Not covered:
 - **Registry visibility**: mise searches `aqua.registries` before its bundled registry, so a reel recipe overrides
   any upstream aqua recipe with the same `owner/repo`. This is what we want for apps we support, but the registry
   must not replace the recipes of unrelated CLI tools. So it lists desktop apps, and of terminal programs only
-  our own. So far those are reel, mc-rs and spool.
+  our own. So far those are reel, mc-rs and spool. Blood, a programming language, is the one deliberate exception. mise can
+  install it without us (`mise use blood`), but not limited to scanned versions. `aqua:blood` adds the scan and the allow-list.
 - **Command names**: a recipe's command can hide another program of the same name, because mise puts its folders first in
   `PATH`. mc-rs does this on purpose: `mc` is also the command of Midnight Commander and the MinIO client. A recipe should
   take a well-known command only if that is a deliberate choice, and the README has to say so.
